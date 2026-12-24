@@ -1,0 +1,21 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net8.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <LangVersion>latest</LangVersion>
+    <AssemblyName>proface-gpproex-mcp</AssemblyName>
+    <RootNamespace>ProfaceGppro.McpServer</RootNamespace>
+  </PropertyGroup>
+  <Target Name="BuildAndCopyWorker" AfterTargets="Build">
+    <MSBuild Projects="..\ProfaceGppro.Worker\ProfaceGppro.Worker.csproj" Targets="Restore;Build" Properties="Configuration=$(Configuration)" />
+    <ItemGroup>
+      <WorkerFiles Include="..\ProfaceGppro.Worker\bin\$(Configuration)\net48\ProfaceGppro.Worker.exe" />
+      <WorkerFiles Include="..\ProfaceGppro.Worker\bin\$(Configuration)\net48\ProfaceGppro.Worker.exe.config" />
+      <WorkerFiles Include="..\ProfaceGppro.Worker\bin\$(Configuration)\net48\ProfaceGppro.Worker.pdb" />
+    </ItemGroup>
+    <MakeDir Directories="$(OutputPath)worker" />
+    <Copy SourceFiles="@(WorkerFiles)" DestinationFolder="$(OutputPath)worker" SkipUnchangedFiles="true" />
+  </Target>
+</Project>

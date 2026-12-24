@@ -1,0 +1,52 @@
+# 按需修改路径并启用。请勿直接覆盖现有配置。
+
+[mcp_servers.gxworks-agent]
+enabled = false
+command = "python"
+args = ["-I", "-B", "C:/MCP/industrial-mcp/gxworks/enhance.py", "C:/MCP/GXWorks-Agent-MCP/gxworks-agent-mcp.exe", "--mode", "local", "--workspace", "C:/MCP/workspace"]
+
+[mcp_servers.ifa-evolution-local]
+enabled = false
+command = "pwsh"
+args = ["-NoProfile", "-NonInteractive", "-File", "C:/MCP/industrial-mcp/ifa/server.ps1"]
+
+[mcp_servers.inotouchpad-v18]
+enabled = false
+command = "python"
+args = ["-B", "-X", "utf8", "C:/MCP/industrial-mcp/inotouchpad/server.py"]
+
+[mcp_servers.eplan]
+enabled = false
+command = "C:/MCP/industrial-mcp/eplan/python/.venv/Scripts/python.exe"
+args = ["C:/MCP/industrial-mcp/eplan/python/mcp_server/server.py"]
+[mcp_servers.eplan.env]
+EPLAN_MCP_JSON_MODE = "portable"
+EPLAN_MCP_MODE = "discovery"
+EPLAN_PLATFORM_ROOT = "D:\\Program Files\\EPLAN\\Platform"
+MCP_TRANSPORT = "stdio"
+PYTHONUTF8 = "1"
+
+[mcp_servers.InoProShop_LIMIT_MCP]
+enabled = false
+command = "node"
+args = ["C:/MCP/industrial-mcp/inoproshop/dist/bin.js", "--codesys-path", "C:\\Inovance Control\\InoProShop\\CODESYS\\Common\\InoProShop.exe", "--codesys-profile", "InoProShop(V1.10.0.3)", "--workspace", "C:/MCP/workspace", "--mode", "persistent", "--attach-existing"]
+
+[mcp_servers.tiaportal]
+enabled = false
+command = "python"
+args = ["-X", "utf8", "-u", "C:/MCP/industrial-mcp/tia/server.py"]
+cwd = "C:/MCP/industrial-mcp/tia"
+[mcp_servers.tiaportal.env]
+PYTHONUTF8 = "1"
+
+[mcp_servers.tiaportal_v20_vm]
+enabled = false
+command = "ssh"
+args = ["-T", "-o", "StrictHostKeyChecking=yes", "-o", "BatchMode=yes", "-i", "C:/REPLACE/key", "USER@HOST", "mcp"]
+
+[mcp_servers.proface-gpproex]
+enabled = false
+command = "C:/MCP/proface-gpproex-mcp/proface-gpproex-mcp.exe"
+args = []
+[mcp_servers.proface-gpproex.env]
+GPPROEX_DIR = "C:\\Program Files (x86)\\Pro-face\\GP-Pro EX 4.09 SP2"

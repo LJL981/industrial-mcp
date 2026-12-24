@@ -1,0 +1,57 @@
+{
+  "mcpServers": {
+    "gxworks3": {
+      "type": "stdio",
+      "command": "C:/MCP/industrial-mcp/gxworks3-bridge/bin/Release/net10.0-windows/GXWorks3Bridge.exe",
+      "args": [],
+      "env": {
+        "DOTNET_ROOT": "C:/REPLACE/DOTNET_ROOT"
+      },
+      "disabled": true
+    },
+    "inoproshop": {
+      "type": "stdio",
+      "command": "py",
+      "args": [
+        "C:/MCP/industrial-mcp/inoproshop-legacy/server.py"
+      ],
+      "env": {
+        "INOPRO_EXE": "C:\\Inovance Control\\InoProShop\\CODESYS\\Common\\InoProShop.exe",
+        "INOPRO_PROFILE": "InoProShop(V1.10.0.3)",
+        "INOPRO_TIMEOUT": "180"
+      },
+      "disabled": true
+    },
+    "seedagent-tia-programing": {
+      "type": "stdio",
+      "command": "C:/REPLACE/SeedAgent.Tia.ProgrammingAgent.exe",
+      "args": [
+        "serve"
+      ],
+      "disabled": true
+    },
+    "ifa-evolution-local": {
+      "type": "stdio",
+      "command": "pwsh",
+      "args": [
+        "-NoProfile",
+        "-NonInteractive",
+        "-File",
+        "C:/MCP/industrial-mcp/ifa/server.ps1"
+      ],
+      "disabled": true
+    },
+    "eplan": {
+      "type": "stdio",
+      "command": "C:/MCP/industrial-mcp/eplan/python/.venv/Scripts/python.exe",
+      "args": [
+        "C:/MCP/industrial-mcp/eplan/python/mcp_server/server.py"
+      ],
+      "env": {
+        "EPLAN_MCP_MODE": "discovery",
+        "EPLAN_PLATFORM_ROOT": "D:\\Program Files\\EPLAN\\Platform"
+      },
+      "disabled": true
+    }
+  }
+}
