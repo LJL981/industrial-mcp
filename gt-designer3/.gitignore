@@ -1,0 +1,16 @@
+.venv/
+.deps/
+__pycache__/
+*.log
+outputs/
+.env
+.env.*
+*.key
+*.pem
+*.pfx
+*.[gG][tT][wWxXyY]
+*.[gG][tT]3
+*.[gG][tT]32
+_hdb
+!samples/Sample1000.GTW
+!samples/Sample3000.GTY

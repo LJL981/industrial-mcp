@@ -50,3 +50,8 @@ command = "C:/MCP/proface-gpproex-mcp/proface-gpproex-mcp.exe"
 args = []
 [mcp_servers.proface-gpproex.env]
 GPPROEX_DIR = "C:\\Program Files (x86)\\Pro-face\\GP-Pro EX 4.09 SP2"
+
+[mcp_servers.gt_designer3]
+enabled = false
+command = "C:/MCP/industrial-mcp/gt-designer3/.venv/Scripts/python.exe"
+args = ["-X", "utf8", "C:/MCP/industrial-mcp/gt-designer3/server.py"]

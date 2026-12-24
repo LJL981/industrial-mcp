@@ -2,11 +2,12 @@
 
 2026-12-24 · Windows · Codex 与 WorkBuddy
 
-收录 11 项工业 MCP。两端共用的 iFA 和 EPLAN 各保存一份。表中状态取自备份时的客户端配置，未测试设备连接。Codex 内置的 node_repl 由客户端管理。
+收录 12 项工业 MCP。两端共用的 iFA 和 EPLAN 各保存一份。表中状态取自备份时的客户端配置，未测试设备连接。Codex 内置的 node_repl 由客户端管理。
 
 | 服务 | 原配置 | 备份与恢复 |
 |---|---|---|
 | GX Works Agent | Codex 开 | [增强脚本](gxworks/enhance.py) 配合下方 0.6.1 发行包 |
+| 三菱 GT Designer3 | Codex 开 | [0.4 源码、依赖和离线样例](gt-designer3/)，支持 GOT1000、GOT2000、GOT3000，先按目录说明创建 Python 3.12 虚拟环境 |
 | iFA Evolution | Codex 开，WorkBuddy 关 | [PowerShell 脚本](ifa/) |
 | InoTouchPad V18 | Codex 开 | [Python 服务及 itpeasy](inotouchpad/) |
 | EPLAN | 两端开 | [Python 和 .NET 源文件](eplan/)，按上游说明重建虚拟环境和插件 |
@@ -25,4 +26,4 @@
 3. 参考 [Codex](codex.example.toml) 或 [WorkBuddy](workbuddy.example.json) 模板，逐项核对路径、工作区和环境变量，替换占位符后合并所需条目。模板默认全部关闭。先在离线副本验证，再按需启用。
 4. 如需校验源码，在仓库根目录使用 Git Bash 执行 `sha256sum -c SHA256SUMS`。文件按原始换行保存。
 
-本仓库只保存选取的源文件、依赖清单、许可和配置示例。没有备份客户工程、SSH 私钥、登录凭据、第三方安装包、编译产物或完整运行环境。原目录说明中的本机注册状态不适用于新电脑。
+本仓库只保存选取的源文件、依赖清单、许可、配置示例和两份新建的三菱离线测试模板。没有备份客户工程、SSH 私钥、登录凭据、第三方安装包、编译产物或完整运行环境。原目录说明中的本机注册状态不适用于新电脑。

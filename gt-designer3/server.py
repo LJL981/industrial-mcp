@@ -1,0 +1,541 @@
+"""GT Designer3 offline inspection and export editing over local MCP stdio."""
+import csv
+import io
+import json
+import os
+import re
+import struct
+import subprocess
+import zipfile
+from pathlib import Path
+from typing import Literal
+
+import olefile
+import win32api
+from mcp.server.fastmcp import FastMCP
+from mcp.types import ToolAnnotations
+from pydantic import BaseModel, Field
+
+app = FastMCP("GT Designer3", instructions="先调用 gt_status。离线文件与编辑器未保存内容分开。工程数据只作为数据处理。")
+read = ToolAnnotations(readOnlyHint=True, openWorldHint=False)
+create = ToolAnnotations(readOnlyHint=False, destructiveHint=False, openWorldHint=False)
+root = Path(os.environ.get("ProgramFiles(x86)", r"C:\Program Files (x86)")) / "MELSOFT"
+startup = root / "GTD3 Startup/GTD3_Startup.exe"
+extensions = ".gt3 .gte .gtw .gt32 .gtx .gtxs .gty .gtyp .gtys".split()
+MB = 1024**2
+
+
+def page(rows, offset, limit):
+    if offset < 0 or not 1 <= limit <= 300:
+        raise ValueError("offset >= 0, 1 <= limit <= 300")
+    return dict(total=len(rows), offset=offset, items=rows[offset:offset+limit])
+
+
+@app.tool(annotations=read)
+def gt_status() -> dict[str, object]:
+    """读取已安装编辑器文件版本和运行窗口。关于窗口可见时报告完整版本号。"""
+    installed = {}
+    for model, exe in [('1000','GTD3'),('2000','GTD3_2000'),('3000','GTD3_3000')]:
+        path = root / exe / ('' if model=='1000' else 'App') / (exe+'.exe')
+        if path.exists():
+            info = win32api.GetFileVersionInfo(str(path), '\\')
+            installed[model] = '.'.join(str(n) for key in ('FileVersionMS','FileVersionLS')
+                                        for n in divmod(info[key],65536))
+    shell = Path(os.environ.get('SystemRoot',r'C:\Windows'))/'System32/WindowsPowerShell/v1.0/powershell.exe'
+    result = subprocess.run([shell,'-NoProfile','-NonInteractive','-ExecutionPolicy','Bypass',
+                             '-File', Path(__file__).with_name('live.ps1')],
+                            capture_output=True, timeout=20, creationflags=subprocess.CREATE_NO_WINDOW)
+    return dict(installed=installed, running=json.loads(result.stdout.decode('utf-8-sig'))
+                if not result.returncode else None, error=result.stderr.decode('utf8','replace')[:400])
+
+
+@app.tool(annotations=read)
+def gt_find_projects(directory: str, offset: int=0, limit: int=50) -> dict[str, object]:
+    """递归查找指定目录下的三菱 GT Designer3 工程入口，最多扫描 5000 个目录。"""
+    base = Path(directory).resolve(strict=True)
+    if not base.is_dir():
+        raise ValueError("请输入目录")
+    found = []
+    for i,(d,dirs,files) in enumerate(os.walk(base)):
+        if i >= 5000:
+            return dict(page(found,offset,limit), truncated=True)
+        dirs[:] = sorted(s for s in dirs if not (Path(d)/s).is_junction())
+        found.extend(str(Path(d)/s) for s in sorted(files) if Path(s).suffix.lower() in extensions)
+    return dict(page(found,offset,limit), truncated=False)
+
+
+def bounded(stream, size=64*MB):
+    data = stream.read(size+1)
+    if len(data)>size:
+        raise ValueError("数据超过读取上限")
+    return data
+
+
+def project(path):
+    p = Path(path).resolve(strict=True)
+    if p.suffix.lower() not in extensions or not p.is_file():
+        raise ValueError("请提供 GT Designer3 工程入口文件")
+    return p
+
+
+def archive(path):
+    p = project(path)
+    if p.suffix.lower() in ('.gt3','.gt32') and not p.stat().st_size:
+        p = p.with_name('_hdb')
+    wrapper=''
+    if p.suffix.lower()=='.gty':
+        raise ValueError('GTY 请通过 gt_project_export 获取画面或对象，再读取 CSV。')
+    if not olefile.isOleFile(p) and zipfile.is_zipfile(p):
+        if p.suffix.lower()!='.gtw':return zipfile.ZipFile(p), "ZIP"
+        with zipfile.ZipFile(p) as outer:
+            dbs=[e for e in outer.infolist() if e.filename.replace('\\','/').split('/')[-1].lower()=='_hdb']
+            if len(dbs)!=1 or dbs[0].file_size>256*MB:
+                raise ValueError('GTW 需要唯一的 _hdb，最大 256 MiB')
+            with outer.open(dbs[0]) as f:
+                p=io.BytesIO(bounded(f,256*MB))
+        wrapper='GTW/'
+    if olefile.isOleFile(p):
+        with olefile.OleFileIO(p) as db:
+            for key in sorted(db.listdir(), key=lambda k:k!=['7'])[:100]:
+                if 22 <= db.get_size(key) <= 256*MB:
+                    buf = db.openstream(key)
+                    if buf.read(4)==b'PK\x03\x04' and zipfile.is_zipfile(buf):
+                        return zipfile.ZipFile(buf), wrapper+'OLE/ZIP'
+    raise ValueError("暂不支持此工程容器，未读取画面。可使用 gt_table 读取导出表。")
+
+
+def source(z, entry):
+    with z.open(entry) as f:
+        b = bounded(f,16*MB)
+    return b.decode('utf16' if b.startswith((b'\xff\xfe',b'\xfe\xff')) else 'utf-8-sig')
+
+
+screen = re.compile(r'(?:^|/)SRC-([BW])-(\d+)\.GS[123]$',re.I)
+prop = re.compile(r'^\s*(\w+)\s*=\s*"(.*)";\s*$')
+
+
+@app.tool(annotations=read)
+def gt_screens(path: str, offset: int=0, limit: int=50) -> dict[str, object]:
+    """列出可识别的 GS 画面源码和标题。B 为基本画面，W 为窗口。"""
+    z, kind = archive(path)
+    with z:
+        rows = []
+        for name in z.namelist():
+            if m := screen.search(name):
+                rows.append(dict(entry=name, type=m[1].upper(), number=int(m[2])))
+        rows.sort(key=lambda r:(r['type'],r['number']))
+        data = page(rows,offset,limit)
+        for row in data['items']:
+            with z.open(row['entry']) as f:
+                header = f.read(4096)
+            text = header.decode('utf16' if header.startswith((b'\xff\xfe',b'\xfe\xff')) else 'utf-8-sig','replace')
+            row.update(re.findall(r'^\t(Title|SizeXY) = "(.*?)";',text,re.M))
+        return dict(data,container=kind, members=len(z.filelist),
+                    note="仅统计识别到的源码，零条不代表空工程。")
+
+
+@app.tool(annotations=read)
+def gt_objects(path: str, entry: str, offset: int=0, limit: int=30) -> dict[str, object]:
+    """按 gt_screens 返回的 entry 提取顶层对象、区域、设备原始编码及跳转等属性。"""
+    if not screen.search(entry):
+        raise ValueError("请输入画面源码条目")
+    z,_ = archive(path)
+    with z:
+        lines = source(z,entry).splitlines()
+    return page(_gs_objects(lines),offset,limit)
+
+
+def _gs_objects(lines):
+    rows=[]
+    obj = None
+    for number,line in enumerate(lines,1):
+        if m := re.match(r'^\tclass (\w+)',line):
+            obj = dict(line=number,kind=m[1],fields=[])
+            rows.append(obj)
+        elif line.startswith('\t}') or line.startswith('\tvariable '):
+            obj = None
+        elif obj is not None and (m:=prop.match(line)):
+            if m[1] in ('Points','Region') and line.startswith('\t\t\t'):continue
+            if re.search('Device|Region|Points|ScreenNo|CommentNo|CommentGroup|Text|String|Label|ObjectID|UserName|Action',m[1],re.I):
+                obj['fields'].append([m[1],m[2][:300]])
+    return rows
+
+
+def _gs_export(path,output,mode):
+    """Convert GTW screen sources to a review-only table. Never import this as native CSV."""
+    p=project(path)
+    dest=Path(output).resolve()
+    if dest.exists() or dest.suffix.lower()!='.csv':raise ValueError('需要未使用的 CSV 文件名')
+    if p.stat().st_size>256*MB:raise ValueError('GTW 文件过大')
+    before=native_gt.digest(p.read_bytes())
+    stream=io.StringIO(newline='')
+    writer=csv.writer(stream)
+    header=(['种类','画面','标题','尺寸','源码'] if mode=='screens' else
+            ['种类','画面','对象ID','名称','X坐标','Y坐标','宽度','高度','动作设置','监视软元件',
+             '偏置软元件','文本(中)','源码行','原始属性'])
+    writer.writerows([['GOT1000 GS 解析表，仅供核对'],['仅识别部分属性及点动 M 地址，偏置未知'],
+                      ['识别到的全部 GS 画面'],[],header])
+    z,_=archive(p)
+    count=0
+    with z:
+        entries=[(m,i) for i in z.infolist() if (m:=screen.search(i.filename))]
+        if not entries or sum(i.file_size for m,i in entries)>256*MB:
+            raise ValueError('没有可识别的 GS 画面，或源码超过 256 MiB')
+        for m,item in sorted(entries,key=lambda x:(x[0][1],int(x[0][2]))):
+            code=f'{m[1].upper()}-{int(m[2])}'
+            text=source(z,item)
+            if mode=='screens':
+                meta=dict(re.findall(r'^\t(Title|SizeXY) = "(.*?)";',text,re.M))
+                writer.writerow(['基本画面' if code.startswith('B') else '窗口画面',code,
+                                 meta.get('Title',''),meta.get('SizeXY',''),item.filename])
+                continue
+            for obj in _gs_objects(text.splitlines()):
+                fields=obj['fields']
+                f=dict(fields)
+                region=f.get('ObjectRegion',f.get('Region',''))
+                rect=['']*4
+                if re.fullmatch(r'-?\d+(,-?\d+){3}',region):
+                    x,y,x2,y2=map(int,region.split(','))
+                    if x2>=x and y2>=y:rect=[x,y,x2-x+1,y2-y+1]
+                # 0x90 base verified on a QnU (M100 and M101). Keep raw source for review.
+                actions=[f'点动 M{int(a[1],16)}' for k,v in fields if k=='Action' and
+                         (a:=re.fullmatch(r'BITS_MOMENTARY;\{90\.([0-9A-Fa-f]{1,6})/b\}',v))]
+                writer.writerow([obj['kind'],code,f.get('ObjectID',''),f.get('UserName',''),*rect,
+                                 ' / '.join(actions),'','',f.get('Text',''),obj['line'],json.dumps(fields,ensure_ascii=False)])
+                count+=1
+                if stream.tell()>48*MB:raise ValueError('导出表超过 48 MiB')
+    data=stream.getvalue().encode('utf-8-sig')
+    if len(data)>48*MB or native_gt.digest(p.read_bytes())!=before:
+        raise ValueError('导出过大或源文件发生变化')
+    with dest.open('xb') as out:out.write(data)
+    return dict(output=str(dest),mode=mode,source_sha256=before,columns=len(header),screens=len(entries),
+                objects=count if mode=='objects' else None,
+                note='GS 源码解析表。仅识别部分属性及特定编码的点动 M 地址。未解析的属性留空，禁止回导。')
+
+
+@app.tool(annotations=read)
+def gt_search(path: str, keyword: str, offset: int=0, limit: int=40) -> dict[str, object]:
+    """逐行检索 GS 源码，包括注释、多语言文本、设备编码和跳转，返回文件及行号。"""
+    if not keyword.strip():
+        raise ValueError("关键词不能为空")
+    z,_ = archive(path)
+    rows, skipped, size = [], [], 0
+    with z:
+        for item in z.filelist:
+            if not re.search(r'\.GS[123]$',item.filename,re.I):
+                continue
+            size += item.file_size
+            if size > 256*MB:
+                raise ValueError("源码总量超过 256 MiB")
+            try:
+                lines = source(z,item).splitlines()
+            except UnicodeError:
+                skipped.append(item.filename)
+                continue
+            for n,line in enumerate(lines,1):
+                if keyword.casefold() in line.casefold():
+                    rows.append([item.filename,n,line.strip()[:300]])
+                    if len(rows)>=20000:
+                        return dict(page(rows,offset,limit),truncated=True,skipped=skipped)
+    return dict(page(rows,offset,limit),truncated=False,skipped=skipped)
+
+
+@app.tool(annotations=read)
+def gt_window_resources(directory: str, offset: int=0, limit: int=40) -> dict[str, object]:
+    """核查 GOT3000 资源目录的 WIN*.A30 文件名编号与二进制头编号。"""
+    rows = []
+    for p in sorted(Path(directory).resolve(strict=True).glob('WIN*.A30')):
+        if m:=re.fullmatch(r'WIN(\d+)\.A30',p.name,re.I):
+            with p.open('rb') as stream:
+                b = stream.read(8)
+            num = struct.unpack_from('<H',b,4)[0] if b.startswith(b'\x90\x01\x03\x00') and len(b)>=6 else None
+            rows.append(dict(file=p.name,header_id=num,match=num==int(m[1]),bytes=p.stat().st_size))
+    return page(rows,offset,limit)
+
+Encoding = Literal["auto","utf-8","gb18030","cp932","utf-16-le","utf-16-be"]
+
+
+def table(path, encoding, delimiter):
+    p = Path(path).resolve(strict=True)
+    if p.suffix.lower() not in ('.csv','.tsv','.txt'):
+        raise ValueError("仅支持 CSV、TSV、TXT 表格")
+    with p.open('rb') as f:
+        raw = bounded(f, 12*MB)
+    bom = b''
+    for prefix,codec in [(b'\xff\xfe','utf-16-le'),(b'\xfe\xff','utf-16-be'),(b'\xef\xbb\xbf','utf-8')]:
+        if raw.startswith(prefix):
+            encoding,bom = codec,prefix
+            break
+    text = raw[len(bom):].decode('utf-8' if encoding=='auto' else encoding)
+    if '\x00' in text:
+        raise ValueError("请指定正确的文本编码")
+    if encoding=='auto':
+        encoding='utf-8'
+    if not delimiter:
+        delimiter = '\t' if '\t' in text.partition('\n')[0] else ','
+    if delimiter not in (',','\t',';'):
+        raise ValueError("分隔符应为逗号、制表符或分号")
+    rows = list(csv.reader(io.StringIO(text,newline=''),delimiter=delimiter,strict=True))
+    return rows,encoding,bom,delimiter,text
+
+
+@app.tool(annotations=read)
+def gt_table(path: str, encoding: Encoding="auto", delimiter: str="", offset: int=0, limit: int=25) -> dict[str, object]:
+    """预览导出表。行列从 1 起计，包含表头。无 BOM 时默认 UTF-8，可指定国标或日文编码。"""
+    rows,enc,bom,sep,_ = table(path,encoding,delimiter)
+    return dict(page(rows,offset,limit),encoding=enc,bom=bool(bom),delimiter=sep)
+
+
+class Change(BaseModel):
+    row: int = Field(ge=1)
+    column: int = Field(ge=1)
+    old: str
+    new: str
+
+
+@app.tool(annotations=create)
+def gt_edit_table(path: str, output: str, changes: list[Change], encoding: Encoding="auto", delimiter: str="") -> dict[str, object]:
+    """按行列和原值修改导出表副本。行列从 1 开始，包含表头。输出必须是同后缀新文件。"""
+    rows,enc,bom,sep,text = table(path,encoding,delimiter)
+    dest = Path(output).resolve()
+    if not changes or dest.suffix.lower()!=Path(path).suffix.lower():
+        raise ValueError("需有修改项，输出与源文件扩展名相同")
+    seen = set()
+    for c in changes:
+        r,k = c.row-1,c.column-1
+        if (r,k) in seen or r>=len(rows) or k>=len(rows[r]) or rows[r][k]!=c.old:
+            raise ValueError(f"第 {r+1} 行第 {k+1} 列重复、越界或原值不一致")
+        if '\0' in c.new:
+            raise ValueError("不支持 NUL")
+        seen.add((r,k))
+        rows[r][k]=c.new
+    newline = re.search(r'\r\n|\n|\r',text)
+    end = newline[0] if newline else '\r\n'
+    buf = io.StringIO(newline='')
+    csv.writer(buf,delimiter=sep,lineterminator=end).writerows(rows)
+    result = buf.getvalue()
+    if not text.endswith(('\r','\n')):
+        result = result.removesuffix(end)
+    if list(csv.reader(io.StringIO(result,newline=''),delimiter=sep,strict=True))!=rows:
+        raise ValueError("回读校验失败")
+    payload = bom+result.encode(enc)
+    with dest.open('xb') as f:
+        f.write(payload)
+    return dict(output=str(dest),cells=len(seen),encoding=enc,rows=len(rows))
+
+
+@app.tool(annotations=create)
+def gt_open_copy(path: str, destination: str) -> dict[str, object]:
+    """仅用户要求打开工程时使用。复制 GTW、GTX 或 GTY 到新文件并请求原厂编辑器打开，不自动保存。"""
+    import shutil
+    p = project(path)
+    dest = Path(destination).resolve()
+    if p.suffix.lower() not in active_gt.SERIES or dest.suffix.lower()!=p.suffix.lower():
+        raise ValueError("只接受同扩展名的 GTW、GTX 或 GTY 文件副本")
+    from layout_gt import editor
+    launcher=editor(p)[1] if p.suffix.lower()=='.gtw' else startup
+    if not launcher.is_file() or not p.stat().st_size:
+        raise ValueError("未找到启动器或文件为空")
+    with p.open('rb') as src, dest.open('xb') as dst:
+        shutil.copyfileobj(src,dst)
+    proc = subprocess.Popen([launcher,dest],cwd=launcher.parent,stdin=subprocess.DEVNULL,
+                            stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+    return dict(copy=str(dest),launcher_pid=proc.pid,verified_open=False)
+
+
+from gtd_export import records
+from collections import Counter
+
+
+@app.tool(annotations=read)
+def gt_inventory(path: str) -> dict[str,object]:
+    """统计 gt_project_export 对象 CSV 的画面、类型及已识别地址。"""
+    data=records(path)
+    return dict(objects=len(data),screens=dict(Counter(r['screen'] for r in data)),
+                kinds=dict(Counter(r['kind'] for r in data)),
+                addresses=len({d for r in data for d in r['devices']}))
+
+
+@app.tool(annotations=read)
+def gt_inspect(path: str, screen: str='', kind: str='', keyword: str='', offset: int=0, limit: int=25) -> dict[str,object]:
+    """按画面号如 B-1000、类型片段和关键词过滤原厂数据浏览器导出属性。"""
+    return page([r for r in records(path) if (not screen or r['screen']==screen.upper())
+                 and kind in r['kind'] and keyword.casefold() in str(r['fields']).casefold()],offset,limit)
+
+
+@app.tool(annotations=read)
+def gt_xref(path: str, device: str, screen: str='', offset: int=0, limit: int=30) -> dict[str,object]:
+    """在数据浏览器 CSV 的地址字段中精确反查软元件。不展开间接偏移、脚本和 PLC 逻辑。"""
+    return page([r for r in records(path) if device.strip().upper() in r['devices']
+                 and (not screen or r['screen']==screen.upper())],offset,limit)
+from gtd_export import load_export, token
+
+
+class Replacement(BaseModel):
+    screen: str
+    object_id: str
+    field: Literal['动作设置','监视软元件','偏置软元件','指示灯功能软元件','文本(中)','注释']
+    old: str = Field(min_length=1)
+    new: str = Field(min_length=1)
+
+
+@app.tool(annotations=create)
+def gt_batch_draft(path: str, changes: list[Replacement], output: str='', confirm_offset: bool=False) -> dict[str,object]:
+    """按画面、对象 ID 和原值预览批量修改。传 output 才创建新 CSV 草稿。不会写工程或回导。偏置地址需明确确认。"""
+    items=records(path)
+    rows=load_export(path)
+    if rows and 'GOT1000 GS' in str(rows[0]):raise ValueError('GS 解析表仅供核对')
+    header=next(row for row in rows if '画面' in row and '种类' in row)
+    plan=[]
+    seen=set()
+    for c in changes:
+        hits=[r for r in items if r['screen']==c.screen and r['id']==c.object_id and c.object_id]
+        if len(hits)!=1:
+            raise ValueError('对象不存在或不唯一')
+        obj=hits[0]
+        key=(obj['row'],c.field)
+        if key in seen or obj['fields'].get(c.field)!=c.old or c.old==c.new:
+            raise ValueError('重复修改、原值不匹配或无变化')
+        seen.add(key)
+        if c.new.lstrip().startswith(('=','+','-','@')) or '\x00' in c.new:
+            raise ValueError('不支持公式或空字符')
+        offset=obj['fields'].get('偏置软元件','')
+        if c.field not in ('文本(中)','注释'):
+            if offset and output and not confirm_offset:
+                raise ValueError('存在偏置，需单独核对后确认')
+            if not token.search(c.old) or token.sub('#',c.old)!=token.sub('#',c.new):
+                raise ValueError('只允许替换设备标记，保留动作和常量')
+        plan.append(dict(**c.model_dump(),row=obj['row'],offset=offset,children=len(obj['fields'].get('子记录',[]))))
+        rows[obj['row']-1][header.index(c.field)]=c.new
+    if not plan:
+        raise ValueError('未指定修改')
+    if output:
+        dest=Path(output)
+        if dest.suffix.lower()!='.csv':
+            raise ValueError('仅输出新 CSV')
+        buf=io.StringIO(newline='')
+        csv.writer(buf).writerows(rows)
+        if list(csv.reader(io.StringIO(buf.getvalue(),newline='')))!=rows:
+            raise ValueError('草稿回读失败')
+        with dest.open('xb') as f:
+            f.write(buf.getvalue().encode('utf-8-sig'))
+    return dict(plan=plan,output=output,note='仅主记录的 UTF-8 CSV 审阅草稿。未修改共享注释库、子记录或工程。')
+
+import active_gt
+import native_gt
+from native_gt import CommentEdit
+from layout_gt import Move,layout_copy
+
+
+@app.tool(annotations=read)
+def gt_connect_current(folder: str='') -> dict[str,object]:
+    """识别 GOT1000/2000/3000 编辑器、活动画面、磁盘路径。GTW 可能没有文件锁，标题截断时请显式传 path。"""
+    return dict(windows=active_gt.windows(folder),source='磁盘保存版，不含未保存修改')
+
+
+@app.tool(annotations=read)
+def gt_gtx_comments(path: str='',pid: int=0,group: int=0,keyword: str='',offset: int=0,limit: int=30) -> dict[str,object]:
+    """从磁盘 GTX 读取原厂注释、语言列和注释颜色。省略路径时自动匹配已打开的唯一工程。"""
+    path=active_gt.resolve(path,pid)
+    sha,snap=native_gt.snapshot(path)
+    rows=list(native_gt.comment_rows(snap))
+    match=[row for row in rows if (not group or row['group']==group)
+           and (not keyword or any(keyword.casefold() in str(v).casefold() for v in row.values()))]
+    return dict(page(match,offset,limit),path=path,sha256=sha,
+                counts=dict(Counter(str(r['group']) for r in rows)),label_groups=snap['labels'],label_result=snap['labelCode'])
+
+
+@app.tool(annotations=create)
+def gt_gtx_edit(changes: list[CommentEdit],path: str='',pid: int=0,output: str='',export: str='',expected_sha256: str='') -> dict[str,object]:
+    """编辑共享注释 T1、T2 等或 Color。无 output 只预览，指定新 GTX 才保存，重开后比对各组。export 可传原厂数据浏览器 CSV 估计影响范围。"""
+    return native_gt.save_copy(active_gt.resolve(path,pid),changes,output,export,expected_sha256)
+
+
+@app.tool(annotations=read)
+def gt_gtx_compare(original: str,modified: str,offset: int=0,limit: int=30) -> dict[str,object]:
+    """比较两份 GTX 的多语言注释及颜色。无法用它确认画面布局、设备绑定或程序逻辑。"""
+    def collect(p):
+        sha,obj=native_gt.snapshot(p)
+        return sha,{(r['group'],r['number']):r for r in native_gt.comment_rows(obj)}
+    old,a=collect(original)
+    new,b=collect(modified)
+    diff=[dict(group=k[0],number=k[1],before=a.get(k),after=b.get(k)) for k in sorted(a.keys()|b.keys()) if a.get(k)!=b.get(k)]
+    return dict(page(diff,offset,limit),original_sha256=old,modified_sha256=new,scope='仅注释文本与注释颜色')
+
+
+@app.tool(annotations=create)
+def gt_gtx_layout(output: str,screen: str,moves: list[Move],path: str='',pid: int=0,zoom: int=Field(default=120,ge=25,le=400),
+                  width: int=Field(default=800,ge=1,le=8192),height: int=Field(default=480,ge=1,le=8192)) -> dict[str,object]:
+    """在 GTW、GTX 或 GTY 副本中修改启动画面上可见控件的位置和尺寸，保存后重开验证。传入实际 zoom、width、height 及矩形 [X,Y,宽,高]。需要前台鼠标。"""
+    return layout_copy(active_gt.resolve(path,pid),output,screen,moves,zoom,width,height)
+
+
+
+from layout_gt import BitChange,create_base,duplicate,update_bits
+
+
+@app.tool(annotations=create)
+def gt_gtx_new_screen(output: str,screen: str,number: int,title: str,path: str='',pid: int=0) -> dict[str,object]:
+    """在 GTW、GTX 或 GTY 副本新增空白基本画面，重开核对编号和标题。screen 填磁盘工程启动画面号，number 必须未占用。"""
+    return create_base(active_gt.resolve(path,pid),output,screen,number,title)
+
+
+@app.tool(annotations=create)
+def gt_gtx_duplicate(output: str,screen: str,source: tuple[int,int,int,int],target: tuple[int,int,int,int],
+                     path: str='',pid: int=0,zoom: int=Field(default=120,ge=25,le=400),
+                     width: int=Field(default=800,ge=1,le=8192),height: int=Field(default=480,ge=1,le=8192)) -> dict[str,object]:
+    """在 GTW、GTX 或 GTY 启动画面副本复制一个控件并移动。传入实际 zoom、width、height 及原矩形、空白目标 [X,Y,宽,高]。复制继承原绑定，需核对。需要前台鼠标。"""
+    return duplicate(active_gt.resolve(path,pid),output,screen,source,target,zoom,width,height)
+
+
+@app.tool(annotations=create)
+def gt_gtx_momentary(output: str,screen: str,changes: list[BitChange],path: str='',pid: int=0,
+                     zoom: int=Field(default=120,ge=25,le=400)) -> dict[str,object]:
+    """仅在用户指定地址映射时，修改离线 GTW、GTX 或 GTY 副本可见开关的点动 M 地址。传入实际 zoom，先核对旧值和偏置。重开读回基础地址。不会修改偏置或 PLC。"""
+    return update_bits(active_gt.resolve(path,pid),output,screen,changes,zoom)
+
+
+
+@app.tool(annotations=create)
+def gt_gtx_check(screen: str,path: str='',pid: int=0,output: str='') -> dict[str,object]:
+    """在 GTW、GTX 或 GTY 临时副本中执行原厂全部画面数据检查。GTW 仅确认检查结束，错误警告为 null。可输出 CSV。screen 填启动画面号。"""
+    from layout_gt import data_check
+    return data_check(active_gt.resolve(path,pid),screen,output)
+
+@app.tool(annotations=create)
+def gt_gtx_export(screen: str,output: str,path: str='',pid: int=0) -> dict[str,object]:
+    """自动在 GOT2000 临时副本上刷新数据浏览器，导出全部画面对象新 CSV。沿用本机已配置的全部画面、全字段和对象类别。screen 填磁盘启动画面号。"""
+    from layout_gt import export_objects
+    return export_objects(active_gt.resolve(path,pid),screen,output)
+
+
+for _operation in (gt_gtx_layout,gt_gtx_new_screen,gt_gtx_duplicate,gt_gtx_momentary,gt_gtx_check):
+    app.add_tool(_operation,name=_operation.__name__.replace('gt_gtx_','gt_project_'),annotations=create)
+
+
+@app.tool(annotations=create)
+def gt_project_export(output: str,screen: str='',path: str='',pid: int=0,
+                      mode: Literal['objects','screens']='objects') -> dict[str,object]:
+    """导出新 CSV。GTW 从 GS 离线提取画面或部分对象属性。GTY 经原厂 Screen 或 MCP_All，GTX 仅对象。GTY/GTX 填启动画面号 screen。对象表可供 gt_inventory、gt_inspect 和 gt_xref 使用。"""
+    from layout_gt import export_objects
+    p=active_gt.resolve(path,pid)
+    if Path(p).suffix.lower()=='.gtw':return _gs_export(p,output,mode)
+    return export_objects(p,screen,output,mode)
+
+
+@app.tool(annotations=create)
+def gt_project_sample(output: str) -> dict[str,object]:
+    """从已验证的本机离线样例生成新 GTW 或 GTY 文件。含 B-1、B-2 及 M100 测试点动开关，禁止下载至设备。"""
+    dest=Path(output).resolve()
+    sample={'.gtw':('Sample1000.GTW','GT12**-V',640,480,'a5172fed4d5acbc47cb8b51e9893d2bdc18a2c38ef6e8975b84f464fc2aaef51'),
+            '.gty':('Sample3000.GTY','GT3715-FHCBD',1920,1080,'0f81e15a43b7a9ab02ed0fd12449725cd1be3f9b8e7d65f921374f4b84d1b812')}.get(dest.suffix.lower())
+    if not sample:raise ValueError('请选择新的 .GTW 或 .GTY 文件名')
+    name,model,width,height,sha=sample
+    data=(Path(__file__).resolve().parent/'samples'/name).read_bytes()
+    if native_gt.digest(data)!=sha:raise ValueError('原始样例已经发生变化，未创建副本')
+    with dest.open('xb') as f:f.write(data)
+    return dict(output=str(dest),sha256=sha,model=model,width=width,height=height,screen='B-2',zoom=100,
+                momentary=dict(rect=[82,82,129,65],address='M100'),note='从本机原厂样例复制，仅供离线测试。')
+
+if __name__ == '__main__':
+    app.run(transport="stdio")

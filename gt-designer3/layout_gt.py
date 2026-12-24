@@ -1,0 +1,698 @@
+"""Chinese GT Designer3 coordinate toolbar adapter. Only target a verified copy."""
+from pathlib import Path
+import time
+import ctypes
+import win32api
+import win32gui as gui
+import win32con as wc
+import win32process
+import active_gt
+import subprocess
+import re
+from native_gt import APP
+
+MELSOFT=APP.parent.parent
+EDITORS={1000:(MELSOFT/'GTD3/GTD3.exe',(1,410,0,1)),
+         2000:(APP/'GTD3_2000.exe',(1,410,0,3)),
+         3000:(MELSOFT/'GTD3_3000/App/GTD3_3000.exe',(1,411,0,0))}
+
+
+def editor(path):
+    series=active_gt.SERIES.get(Path(path).suffix.lower())
+    if series is None:raise ValueError('仅支持单文件 GTW、GTX 或 GTY')
+    exe,expected=EDITORS[series]
+    info=win32api.GetFileVersionInfo(str(exe),'\\')
+    version=tuple(n for k in ('FileVersionMS','FileVersionLS') for n in divmod(info[k],65536))
+    if version!=expected:raise ValueError(f'未适配 GOT{series} 文件版本 {version}')
+    return series,exe
+
+
+def children(hwnd,cls):
+    result=[]
+    def inspect(h,_):
+        if gui.IsWindowVisible(h) and gui.GetClassName(h)==cls:
+            result.append(h)
+        return True
+    gui.EnumChildWindows(hwnd,inspect,None)
+    return result
+
+
+def only(values):
+    if len(values)!=1:
+        raise RuntimeError('无法唯一定位编辑器控件')
+    return values[0]
+
+
+def readtext(hwnd):
+    b=ctypes.create_unicode_buffer(128)
+    n=ctypes.c_size_t()
+    if not ctypes.windll.user32.SendMessageTimeoutW(hwnd,wc.WM_GETTEXT,len(b),b,2,2000,ctypes.byref(n)):
+        raise RuntimeError('编辑器读取超时')
+    return b.value
+
+
+def fields(hwnd):
+    toolbar=only([h for h in children(hwnd,'XTPToolBar') if gui.GetWindowText(h)=='坐标·尺寸'])
+    edits=sorted(children(toolbar,'RICHEDIT50W')+children(toolbar,'RichEdit20W'),key=lambda h:gui.GetWindowRect(h)[0])
+    if len(edits)!=4:raise RuntimeError('未显示坐标工具栏')
+    return edits
+
+
+def geometry(hwnd):
+    return [readtext(h) for h in fields(hwnd)]
+
+
+def main_window(pid):
+    matches=[]
+    def check(hwnd,_):
+        if gui.IsWindowVisible(hwnd) and win32process.GetWindowThreadProcessId(hwnd)[1]==pid and active_gt.TITLE.match(gui.GetWindowText(hwnd)):
+            matches.append(hwnd)
+        return True
+    gui.EnumWindows(check,None)
+    return only(matches)
+
+
+def canvas(hwnd,screen):
+    mdi=only(children(hwnd,'MDIClient'))
+    frame=gui.SendMessage(mdi,wc.WM_MDIGETACTIVE,0,0)
+    if not frame or not gui.GetWindowText(frame).startswith(screen+':'):
+        raise ValueError('测试副本当前画面不匹配')
+    return only(children(frame,'AfxFrameOrView140u')+children(frame,'AfxFrameOrView90u'))
+
+
+def pause_until(check,seconds=4):
+    end=time.monotonic()+seconds
+    while time.monotonic()<end:
+        v=check()
+        if v:return v
+        time.sleep(.12)
+    raise RuntimeError('未收到编辑器预期反馈')
+
+
+class EditWindow:
+    def __init__(self,copy_path,pid,screen,process=None):
+        self.path=Path(copy_path).resolve(strict=True)
+        self.pid=pid
+        self.h=main_window(pid)
+        self.screen=screen
+        self.series=active_gt.SERIES[self.path.suffix.lower()]
+        self.process=process
+        self.guard()
+
+    def guard(self):
+        # GOT1000 releases GTW after extracting it. Only trust our own live process
+        # launched with the unique working filename, never attach via a title alone.
+        if self.series==1000:
+            owned=(self.process is not None and self.process.pid==self.pid and self.process.poll() is None
+                   and Path(self.process.args[1])==self.path and re.fullmatch(r'G3[0-9a-f]{8,12}',self.path.stem))
+        else:
+            owned=self.pid in active_gt.owners(self.path)
+        if (not owned or not gui.IsWindowEnabled(self.h) or self.h!=main_window(self.pid)
+                or not active_gt.title_matches(gui.GetWindowText(self.h),self.path)):
+            raise RuntimeError('副本文件锁、窗口或模式校验失败')
+        return canvas(self.h,self.screen)
+
+    def post(self,target,msg,a,b):
+        if win32process.GetWindowThreadProcessId(target)[1]!=self.pid:
+            raise RuntimeError('编辑器进程不匹配')
+        gui.PostMessage(target,msg,a,b)
+
+    def pick(self,rect,zoom):
+        view=self.guard()
+        x,y,w,h=rect
+        point=(round((x+w/2+18)*zoom/100),round((y+h/2+18)*zoom/100))
+        if any(a<=0 or a>=b for a,b in zip(point,gui.GetClientRect(view)[2:])):
+            raise ValueError('控件在当前画布视口外')
+        def visible():
+            pos=gui.ClientToScreen(view,point)
+            if gui.GetForegroundWindow()==self.h and gui.WindowFromPoint(pos)==view:return pos
+        try:
+            absolute=pause_until(visible,8)
+        except RuntimeError as exc:
+            raise RuntimeError("副本被遮挡或已离开前台，停止操作") from exc
+        if self.guard()!=view or visible()!=absolute:
+            raise RuntimeError("目标画布或窗口已变化")
+        win32api.SetCursorPos(absolute)
+        time.sleep(.2)
+        if visible()!=absolute or win32api.GetCursorPos()!=absolute:
+            raise RuntimeError("目标发生变化")
+        pos=win32api.MAKELONG(*point)
+        self.post(view,wc.WM_MOUSEMOVE,0,pos)
+        self.post(view,wc.WM_LBUTTONDOWN,wc.MK_LBUTTON,pos)
+        self.post(view,wc.WM_LBUTTONUP,0,pos)
+        time.sleep(.25)
+        if geometry(self.h)!=list(map(str,rect)):
+            raise ValueError(f'坐标核对未通过，实际 {geometry(self.h)}，期望 {rect}')
+        return geometry(self.h)
+
+    def resize(self,before,after,zoom):
+        self.pick(before,zoom)
+        current=list(before)
+        for i,value in enumerate(after):
+            if value==current[i]:continue
+            self.guard()
+            control=fields(self.h)[i]
+            if not gui.IsWindowEnabled(control) or geometry(self.h)!=list(map(str,current)):
+                raise RuntimeError('对象已改变或坐标不可编辑')
+            pos=win32api.MAKELONG(5,5)
+            self.post(control,wc.WM_LBUTTONDOWN,wc.MK_LBUTTON,pos)
+            self.post(control,wc.WM_LBUTTONUP,0,pos)
+            time.sleep(.12)
+            self.post(control,wc.EM_SETSEL,0,-1)
+            for digit in str(value):
+                self.post(control,wc.WM_CHAR,ord(digit),1)
+            time.sleep(.12)
+            if readtext(control)!=str(value):raise RuntimeError('输入数值未确认')
+            self.post(control,wc.WM_KEYDOWN,wc.VK_RETURN,0x1c0001)
+            self.post(control,wc.WM_KEYUP,wc.VK_RETURN,0xc01c0001)
+            time.sleep(.35)
+            current[i]=value
+        return self.pick(after,zoom)
+
+
+
+    def save(self):
+        self.guard()
+        old=self.path.stat().st_mtime_ns
+        self.post(self.h,wc.WM_COMMAND,0x2D7,0)  # GOT2000 1.410, Satellite accelerator table 1143, Ctrl+S
+        pause_until(lambda:self.path.exists() and self.path.stat().st_mtime_ns!=old,20)
+        time.sleep(.6)
+        self.guard()
+
+    def close(self):
+        self.guard()
+        self.post(self.h,wc.WM_CLOSE,0,0)
+        pause_until(lambda:not gui.IsWindow(self.h),12)
+        self.wait_closed()
+
+    def wait_closed(self):
+        # Some versions flush Recent File List after the window and file lock are gone.
+        if self.process and self.process.pid==self.pid:
+            self.process.wait(timeout=20)
+        pause_until(lambda:self.pid not in active_gt.owners(self.path),10)
+
+
+
+def open_private(path,screen):
+    path=Path(path).resolve(strict=True)
+    series,exe=editor(path)
+    launcher=MELSOFT/'GTD3 Startup/GTD3_Startup.exe' if series==2000 else exe
+    if active_gt.owners(path):raise RuntimeError('已在使用测试文件')
+    before={item['pid'] for item in active_gt.windows(path.parent)}
+    proc=subprocess.Popen([launcher,path],cwd=launcher.parent,stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+    def find():
+        pids=[proc.pid] if series!=2000 else [p for p in active_gt.owners(path) if p not in before]
+        for pid in pids:
+            try:
+                h=main_window(pid)
+                if (active_gt.title_matches(gui.GetWindowText(h),path) and gui.IsWindowEnabled(h)
+                        and re.match(r'^[BW]-\d+:',active_gt.current_page(h))):
+                    return pid
+            except RuntimeError:pass
+    pid=pause_until(find,30)
+    time.sleep(1.2)
+    current=active_gt.current_page(main_window(pid)).partition(':')[0]
+    window=EditWindow(path,pid,current,proc)
+    if current!=screen:
+        window.close()
+        raise ValueError(f'启动画面是 {current}，请核对参数 {screen}')
+    return window
+
+
+from pydantic import BaseModel, Field
+from native_gt import digest, _lock
+from gt_recent import preserve
+from uuid import uuid4
+
+
+class Move(BaseModel):
+    before: tuple[int,int,int,int]
+    after: tuple[int,int,int,int]
+
+
+def check_moves(moves,width,height):
+    if not moves or len(moves)>40:
+        raise ValueError('一次选择 1 至 40 个对象')
+    visited=set()
+    for m in moves:
+        if m.before==m.after or m.before in visited or m.after in visited:
+            raise ValueError('坐标重复、无变化或有冲突')
+        visited.update([m.before,m.after])
+        for x,y,w,h in [m.before,m.after]:
+            if min(x,y)<0 or min(w,h)<2 or x+w>width or y+h>height:
+                raise ValueError('矩形超出声明的画面尺寸')
+
+
+def layout_copy(source,output,screen,moves,zoom,width,height):
+    check_moves(moves,width,height)
+    def edit(w):
+        for m in moves:w.pick(m.before,zoom)
+        for m in moves:w.resize(m.before,m.after,zoom)
+        for m in moves:w.pick(m.after,zoom)
+    def verify(w):
+        return [list(map(int,w.pick(m.after,zoom))) for m in moves]
+    output_info=run_editor(source,output,screen,edit,verify)
+    output_info['rectangles']=output_info['verified']
+    return output_info
+
+def dialog(pid,title):
+    matches=[]
+    def check(h,_):
+        if (win32process.GetWindowThreadProcessId(h)[1]==pid and gui.IsWindowVisible(h)
+               and gui.GetClassName(h)=='#32770' and gui.GetWindowText(h)==title):
+            matches.append(h)
+        return True
+    gui.EnumWindows(check,None)
+    return matches[0] if len(matches)==1 else None
+
+
+def child(h,cls,ident):
+    return only([e for e in children(h,cls) if gui.GetDlgCtrlID(e)==ident])
+
+
+def set_edit(h,value):
+    if not gui.IsWindowEnabled(h):raise RuntimeError('字段不可编辑')
+    gui.SendMessage(h,wc.WM_SETTEXT,0,str(value))
+    if readtext(h)!=str(value):raise RuntimeError('编辑器回读不符')
+
+
+def fill_screen(pid,n,title):
+    h=pause_until(lambda:dialog(pid,'画面的属性') or dialog(pid,'基本画面的属性'))
+    if gui.GetWindowText(h)=='画面的属性' and readtext(child(h,'Edit',3647))!='基本画面':
+        raise RuntimeError('不是基本画面')
+    set_edit(child(h,'Edit',3641),str(n))
+    set_edit(child(h,'Edit',3640),title)
+    ok=child(h,'Button',1)
+    if readtext(ok)!='确定':raise RuntimeError('确认按钮不匹配')
+    gui.PostMessage(ok,wc.BM_CLICK,0,0)
+    pause_until(lambda:not gui.IsWindow(h))
+    time.sleep(.5)
+    frame=main_window(pid)
+    if active_gt.current_page(frame)!=f'B-{n}:{title}':
+        raise RuntimeError('新建画面标题不匹配')
+
+
+def confirm_dialog(h,yes=True):
+    btn=child(h,'Button',1 if yes else 2)
+    if readtext(btn)!=('确定' if yes else '取消') or not gui.IsWindowEnabled(btn):
+        raise RuntimeError('对话框按钮不匹配')
+    gui.PostMessage(btn,wc.BM_CLICK,0,0)
+    pause_until(lambda:not gui.IsWindow(h),6)
+    time.sleep(.22)
+
+
+def bit_action(w,rect,zoom,old,new=None):
+    w.pick(rect,zoom)
+    view=w.guard()
+    x,y,width,height=rect
+    point=(round((x+width/2+18)*zoom/100),round((y+height/2+18)*zoom/100))
+    if gui.ClientToScreen(view,point)!=win32api.GetCursorPos():
+        raise RuntimeError('坐标改变')
+    pos=win32api.MAKELONG(*point)
+    w.post(view,wc.WM_LBUTTONDBLCLK,1,pos)
+    w.post(view,wc.WM_LBUTTONUP,0,pos)
+    if w.series in (1000,3000):
+        panel=pause_until(lambda:dialog(w.pid,'位开关'),8)
+        dev=child(panel,'Edit',1001) if w.series==1000 else child(panel,'GTDDeviceEdit',2543)
+        mode=child(panel,'Button',4551)
+        observed=readtext(dev)
+        if readtext(mode) not in ('点动','点动(&M)') or gui.SendMessage(mode,wc.BM_GETCHECK,0,0)!=1 or observed!=old:
+            confirm_dialog(panel,False)
+            raise ValueError(f'点动类型或地址不符，读取到 {observed}')
+        if new is not None:set_edit(dev,new)
+        confirm_dialog(panel,new is not None)
+        w.guard()
+        return observed
+    panel=pause_until(lambda:dialog(w.pid,'开关'),8)
+    edit=child(panel,'Button',7555)
+    if not gui.IsWindowEnabled(edit) or '编辑' not in readtext(edit):
+        raise ValueError('当前开关无可编辑动作')
+    w.post(edit,wc.BM_CLICK,0,0)
+    action=pause_until(lambda:dialog(w.pid,'动作(位)'))
+    dev=child(action,'GTDDeviceEdit',2709)
+    observed=readtext(dev)
+    mode=child(action,'Button',4531)
+    if readtext(mode)!='点动' or gui.SendMessage(mode,wc.BM_GETCHECK,0,0)!=1 or observed!=old:
+        confirm_dialog(action,False)
+        confirm_dialog(panel,False)
+        raise ValueError(f'点动类型或地址不符，读取到 {observed}')
+    if new is not None:
+        set_edit(dev,new)
+    confirm_dialog(action,new is not None)
+    confirm_dialog(panel,new is not None)
+    time.sleep(.35)
+    w.guard()
+    return observed
+
+
+class BitChange(BaseModel):
+    rect: tuple[int,int,int,int]
+    old: str=Field(pattern=r'^M[0-9]{1,6}$')
+    new: str=Field(pattern=r'^M[0-9]{1,6}$')
+
+
+def _ready(path,output,screen):
+    p=Path(path).resolve(strict=True)
+    editor(p)
+    if not screen.startswith(('B-','W-')) or not screen[2:].isdecimal():
+        raise ValueError('启动画面号格式错误')
+    if not p.is_file() or not 0<p.stat().st_size<=256*1024**2:
+        raise ValueError('需要非空的单文件工程，最大 256 MiB')
+    dest=Path(output).resolve()
+    if dest.exists() or dest.suffix.lower()!=p.suffix.lower():
+        raise ValueError('请提供同扩展名的未使用文件名')
+    return p,p.read_bytes(),dest
+
+
+def run_editor(path,output,screen,edit,verify):
+    p,data,dest=_ready(path,output,screen)
+    temp=dest.with_name('G3'+uuid4().hex[:10]+p.suffix.upper())
+    with _lock,preserve(temp):
+        with temp.open('xb') as f:f.write(data)
+        try:
+            window=open_private(temp,screen)
+            edit(window)
+            window.save()
+            window.close()
+            reopened=open_private(temp,window.screen)
+            try:
+                result=verify(reopened)
+            finally:
+                reopened.close()
+            updated=temp.read_bytes()
+            if data==updated or p.read_bytes()!=data:
+                raise RuntimeError('源文件变化或副本未保存')
+            temp.rename(dest)
+        except Exception as exc:
+            raise RuntimeError(f'未发布输出。请检查独立测试副本 {temp}。{exc}') from exc
+    return dict(output=str(dest),screen=window.screen,cold_reopen=True,verified=result,
+                source_sha256=digest(data),sha256=digest(updated),
+                note='仅验证列出的编辑器属性，未核验对象 ID、PLC 运行逻辑或现场设备。')
+
+
+def create_base(path,output,screen,number,title):
+    if not (1<=number<=32767 and 0<len(title)<=24) or any(c in title for c in '\t\r\n[]\0'):
+        raise ValueError('画面号或标题无效')
+    def edit(w):
+        w.guard()
+        w.post(w.h,wc.WM_COMMAND,0x2e2,0)
+        fill_screen(w.pid,number,title)
+        w.screen=f'B-{number}'
+        w.guard()
+    def verify(w):
+        if active_gt.current_page(w.h)!=f'B-{number}:{title}':
+            raise RuntimeError('重开后画面标题不符')
+        return dict(number=number,title=title)
+    return run_editor(path,output,screen,edit,verify)
+
+
+def duplicate(path,output,screen,source,target,zoom,width,height):
+    check_moves([Move(before=source,after=target)],width,height)
+    def edit(w):
+        w.pick(source,zoom)
+        w.guard()
+        w.post(w.h,wc.WM_COMMAND,0x80f9,0)
+        time.sleep(.7)
+        fresh=tuple(map(int,geometry(w.h)))
+        if fresh!=(source[0]+16,source[1]+16,*source[2:]):
+            raise RuntimeError('复制后的坐标或尺寸不符合预期')
+        if fresh!=tuple(target):w.resize(fresh,target,zoom)
+        w.pick(source,zoom)
+        w.pick(target,zoom)
+    def verify(w):
+        return dict(original=w.pick(source,zoom),duplicate=w.pick(target,zoom))
+    return run_editor(path,output,screen,edit,verify)
+
+
+def update_bits(path,output,screen,changes,zoom):
+    if not 1<=len(changes)<=20 or len(set(c.rect for c in changes))!=len(changes):
+        raise ValueError('需 1 至 20 个不同矩形')
+    if any(c.old==c.new or min(c.rect)<0 or min(c.rect[2:])<2 or max(c.rect)>8192 for c in changes):
+        raise ValueError('地址没有变化或矩形无效')
+    def edit(w):
+        for c in changes:bit_action(w,c.rect,zoom,c.old,c.new)
+        for c in changes:bit_action(w,c.rect,zoom,c.new)
+    def verify(w):
+        return [dict(rect=c.rect,address=bit_action(w,c.rect,zoom,c.new)) for c in changes]
+    return run_editor(path,output,screen,edit,verify)
+
+
+
+
+def check_panel(hwnd):
+    containers=[]
+    def inspect(h,_):
+        if gui.GetClassName(h)=='XTPDockingPaneTabbedContainer' and gui.GetWindowText(h)=='数据检查一览表':
+            containers.append(h)
+        return True
+    gui.EnumChildWindows(hwnd,inspect,None)
+    if not containers:return {}
+    controls={}
+    def collect(h,_):
+        ident=gui.GetDlgCtrlID(h)
+        if ident in (24744,24753,24746):
+            controls[ident]=h
+        return True
+    gui.EnumChildWindows(only(containers),collect,None)
+    return controls
+
+
+def save_export(pid,dest):
+    dest=Path(dest).resolve()
+    if dest.suffix.lower()!='.csv' or dest.exists():raise ValueError('需要新的 CSV')
+    h=pause_until(lambda:dialog(pid,'另存为'),10)
+    if '.csv' not in readtext(child(h,'ComboBox',1136)).lower():raise ValueError('未识别为 CSV')
+    edit=child(h,'Edit',1148)
+    if readtext(edit):raise ValueError('目标路径非空')
+    set_edit(edit,str(dest))
+    ok=child(h,'Button',1)
+    if '保存' not in readtext(ok):raise ValueError('窗口不符')
+    gui.PostMessage(ok,wc.BM_CLICK,0,0)
+    pause_until(lambda:not gui.IsWindow(h) and dest.exists() and dest.stat().st_size>0,20)
+
+
+def check_options(w,cp,command):
+    btn=gui.GetDlgItem(gui.GetParent(cp[24744]),24745)
+    if '选项' not in readtext(btn):raise RuntimeError('检查选项按钮不匹配')
+    w.post(btn,wc.BM_CLICK,0,0)
+    def popup():
+        menu=gui.FindWindow('#32768',None)
+        if menu and win32process.GetWindowThreadProcessId(menu)[1]==w.pid:
+            return menu
+    menu=pause_until(popup)
+    hm=gui.SendMessage(menu,0x1e1,0,0)
+    if [gui.GetMenuItemID(hm,i) for i in range(gui.GetMenuItemCount(hm))]!=[24748,24749]:
+        raise RuntimeError('检查选项菜单不匹配')
+    w.post(menu,wc.WM_CHAR,ord(command),1)
+
+
+def all_screens(w,cp):
+    h=pause_until(lambda:dialog(w.pid,'检查项目设置'))
+    combo=child(h,'ComboBox',24766)
+    gui.SendMessage(combo,wc.CB_SETCURSEL,0,0)
+    w.post(h,wc.WM_COMMAND,win32api.MAKELONG(24766,wc.CBN_SELCHANGE),combo)
+    time.sleep(.15)
+    if readtext(combo)!='全部画面':
+        raise ValueError('检查范围不匹配')
+    w.post(child(h,'Button',24763),wc.BM_CLICK,0,0)
+    time.sleep(.1)
+    confirm_dialog(h)
+    w.post(cp[24744],wc.BM_CLICK,0,0)
+    def result():
+        if readtext(cp[24753])=='全部画面' and '警告' in readtext(cp[24746]):
+            return readtext(cp[24746])
+    return pause_until(result,30)
+
+
+def close_after_check(w):
+    w.guard()
+    w.post(w.h,wc.WM_CLOSE,0,0)
+    def closed():
+        if not gui.IsWindow(w.h):return True
+        d=dialog(w.pid,f'MELSOFT GT Designer3 (GOT{w.series})')
+        if d and '保存当前' in readtext(child(d,'Static',24426)) and Path(readtext(child(d,'Edit',6264)))==w.path:
+            no=child(d,'Button',7504)
+            if '否' in readtext(no):
+                w.post(no,wc.BM_CLICK,0,0)
+                time.sleep(.45)
+        return False
+    pause_until(closed,12)
+    w.wait_closed()
+
+
+def classic_check(w):
+    w.guard()
+    w.post(w.h,wc.WM_COMMAND,0x302,0)
+    panel=pause_until(lambda:dialog(w.pid,'数据检查'),8)
+    choices=child(panel,'SysListView32',4217)
+    count=gui.SendMessage(choices,0x1004,0,0)
+    if not 1<=count<=128 or any(gui.SendMessage(choices,0x102c,i,0xf000)!=0x2000 for i in range(count)):
+        confirm_dialog(panel,False)
+        raise ValueError('需在 GOT1000 数据检查中勾选全部检查项')
+    scope=child(panel,'Button',13101)
+    if '全部画面' not in readtext(scope):raise ValueError('检查范围异常')
+    w.post(scope,wc.BM_CLICK,0,0)
+    pause_until(lambda:gui.SendMessage(scope,wc.BM_GETCHECK,0,0)==1)
+    w.post(child(panel,'Button',2229),wc.BM_CLICK,0,0)
+    result=pause_until(lambda:dialog(w.pid,'MELSOFT GT Designer3 (GOT1000)'),40)
+    message=only([readtext(c) for c in children(result,'Static') if readtext(c).strip()])
+    ok=child(result,'Button',2)
+    if '数据检查结束' not in message or readtext(ok)!='确定':
+        raise RuntimeError('未确认检查完成 '+message)
+    w.post(ok,wc.BM_CLICK,0,0)
+    pause_until(lambda:not gui.IsWindow(result))
+    confirm_dialog(panel,False)
+    return dict(scope='全部画面',checked_items=count,completed=True,errors=None,warnings=None,
+                message=message,note='GOT1000 只确认检查结束，错误及警告数未知。')
+
+
+def data_check(path,screen,output=''):
+    import re
+    import tempfile
+    from gtd_export import load_export
+    if output and (Path(output).exists() or Path(output).suffix.lower()!='.csv'):
+        raise ValueError('请指定不存在的 CSV 文件')
+    with _lock,tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as folder:
+        temp=Path(folder)/('G3'+uuid4().hex[:8]+Path(path).suffix.upper())
+        p,data,_=_ready(path,temp,screen)
+        with preserve(temp):
+            temp.write_bytes(data)
+            w=open_private(temp,screen)
+            try:
+                if w.series==1000:
+                    summary=classic_check(w)
+                    if p.read_bytes()!=data:raise RuntimeError('检查期间源文件发生变化')
+                    if output:
+                        import csv
+                        with Path(output).open('x',encoding='utf-8-sig',newline='') as f:
+                            csv.writer(f).writerows([['检查范围','检查项数','结果','错误','警告'],
+                                [summary['scope'],summary['checked_items'],summary['message'],'未知','未知']])
+                    return dict(summary,sha256=digest(data),output=output)
+                cp=check_panel(w.h)
+                if not cp and w.series==3000:
+                    w.post(w.h,wc.WM_COMMAND,0x302,0)
+                    cp=pause_until(lambda:check_panel(w.h),10)
+                    pause_until(lambda:'警告' in readtext(cp[24746]),30)
+                elif not cp or readtext(cp[24746])!='-':
+                    raise RuntimeError('数据检查面板缺失或已有历史结果')
+                check_options(w,cp,'s')
+                all_screens(w,cp)
+                for attempt in range(4):
+                    time.sleep(1+attempt)
+                    report=Path(folder)/f'result{attempt}.csv'
+                    check_options(w,cp,'x')
+                    save_export(w.pid,report)
+                    time.sleep(.35)
+                    rows=load_export(report)
+                    totals=re.findall(r'\d+',readtext(cp[24746]))
+                    if (len(totals)!=2 or len(rows)<5 or rows[1]!=['对象画面:全部画面']
+                        or '数据检查结束' not in str(rows[-1])):continue
+                    errors,warnings=map(int,totals)
+                    details=rows[4:-1]
+                    if (sum(r[1]=='错误' for r in details)==errors and sum(r[1]=='警告' for r in details)==warnings
+                        and len(details)==errors+warnings):break
+                else:raise RuntimeError('检查结果尚未完成或明细受显示上限截断')
+            finally:
+                close_after_check(w)
+        if p.read_bytes()!=data:raise RuntimeError('检查期间源文件发生变化')
+        if output:
+            with Path(output).open('xb') as file:file.write(report.read_bytes())
+        return dict(scope='全部画面',sha256=digest(data),errors=errors,warnings=warnings,
+                    output=output,columns=rows[3],items=details[:100])
+
+
+def browser_controls(w):
+    controls={}
+    def each(h,_):
+        if gui.GetDlgCtrlID(h)==1004 and gui.GetClassName(h)=='Button' and (
+                '一览表更新' in readtext(h) or (w.series==3000 and readtext(h)=='更新(&U)')):
+            parent=gui.GetParent(h)
+            if w.series==3000 and not gui.GetDlgItem(parent,24998):return True
+            for k in (1003,1004,1005,1008,1012):
+                controls[k]=gui.GetDlgItem(parent,k)
+        return True
+    gui.EnumChildWindows(w.h,each,None)
+    return controls
+
+
+def request_export(w,cp):
+    btn=cp[1005]
+    if w.series!=3000 and '选项' not in readtext(btn):raise RuntimeError('数据浏览器不匹配')
+    w.post(btn,wc.BM_CLICK,0,0)
+    def popup():
+        menu=gui.FindWindow('#32768',None)
+        if menu and win32process.GetWindowThreadProcessId(menu)[1]==w.pid:
+            return menu
+    menu=pause_until(popup,10)
+    hm=gui.SendMessage(menu,0x1e1,0,0)
+    if gui.GetMenuItemID(hm,gui.GetMenuItemCount(hm)-1)!=40105:
+        raise RuntimeError('未找到数据浏览器导出菜单')
+    w.post(menu,wc.WM_CHAR,ord('x'),1)
+
+
+def profile(w,cp,name):
+    parent=gui.GetParent(cp[1004])
+    combo=gui.GetDlgItem(parent,24998)
+    prev=readtext(combo)
+    if prev==name:return prev
+    index=gui.SendMessage(combo,wc.CB_FINDSTRINGEXACT,-1,name)
+    if index<0:raise ValueError(f'请先在 GOT3000 数据浏览器中创建或恢复显示设置 {name}')
+    gui.SendMessage(combo,wc.CB_SETCURSEL,index,0)
+    w.post(parent,wc.WM_COMMAND,win32api.MAKELONG(24998,wc.CBN_SELCHANGE),combo)
+    time.sleep(.65)
+    if readtext(combo)!=name:raise RuntimeError('显示设置切换失败')
+    return prev
+
+
+def export_objects(path,screen,output,mode='objects'):
+    from gtd_export import load_export,records
+    from tempfile import TemporaryDirectory
+    dest=Path(output).resolve()
+    if dest.exists() or dest.suffix.lower()!='.csv':
+        raise ValueError('需要新的 CSV 路径')
+    series=editor(path)[0]
+    if series==1000 or (mode=='screens' and series!=3000):
+        raise ValueError('此格式请使用 gt_project_export 支持的导出类型')
+    with _lock,TemporaryDirectory(ignore_cleanup_errors=True) as folder:
+        temp=Path(folder)/('G3'+uuid4().hex[:8]+Path(path).suffix.upper())
+        p,data,_=_ready(path,temp,screen)
+        report=Path(folder)/'browser.csv'
+        with preserve(temp):
+            temp.write_bytes(data)
+            w=open_private(temp,screen)
+            prev=''
+            try:
+                cp=browser_controls(w)
+                if not cp or not gui.IsWindowVisible(cp[1004]):
+                    w.post(w.h,wc.WM_COMMAND,28955,0)
+                    time.sleep(.8)
+                    cp=pause_until(lambda:browser_controls(w),12)
+                if series==3000:prev=profile(w,cp,'Screen' if mode=='screens' else 'MCP_All')
+                if readtext(cp[1012])!='全部画面' or readtext(cp[1003]):
+                    raise ValueError('数据浏览器需设为全部画面且无筛选')
+                w.post(cp[1004],wc.BM_CLICK,0,0)
+                pause_until(lambda:readtext(cp[1008]).strip().isdecimal(),40)
+                time.sleep(1)
+                request_export(w,cp)
+                save_export(w.pid,report)
+                time.sleep(.4)
+                rows=load_export(report)
+                if mode=='screens':
+                    if not {'画面','标题','种类'}.issubset(rows[4]):raise ValueError('画面列缺失')
+                    items=[dict(screen=r[rows[4].index('画面')]) for r in rows[5:] if any(r)]
+                    if len(items)>=1000:raise ValueError('画面清单可能已截断')
+                else:
+                    items=records(report)
+                    if len(rows[4])!={2000:106,3000:109}[series]:raise ValueError('请设置全部显示字段')
+                if len(items)!=int(readtext(cp[1008])) or len(items)>=10000 or '全部画面' not in str(rows[2]):
+                    raise ValueError('结果可能截断或字段不全，请检查显示上限和全选字段设置')
+            finally:
+                try:
+                    if prev and gui.IsWindowEnabled(w.h):profile(w,cp,prev)
+                finally:
+                    close_after_check(w)
+        if p.read_bytes()!=data:raise RuntimeError('导出时源工程发生变化')
+        with dest.open('xb') as f:f.write(report.read_bytes())
+        return dict(output=str(dest),source_sha256=digest(data),mode=mode,
+                    objects=len(items) if mode=='objects' else None,columns=len(rows[4]),
+                    screens=len(set(i['screen'] for i in items)),categories=rows[1][0])

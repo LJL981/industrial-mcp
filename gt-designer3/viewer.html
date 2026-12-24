@@ -1,0 +1,30 @@
+<!doctype html><html lang="zh-CN"><meta charset="utf-8"><title>MXF · 画面与软元件</title>
+<style>
+body{margin:0;background:#f3f6fa;color:#152c44;font:14px "Microsoft YaHei",sans-serif}
+header{background:#102940;color:white;padding:24px 4%}h1{font-size:24px;margin:0 0 8px}main{padding:18px 4%}
+input,select,button{background:white;color:#123554;font:inherit;border:1px solid #c9d5df;border-radius:6px;padding:9px 12px;margin:0 6px 8px 0}
+button{cursor:pointer}input{width:210px}section{overflow:auto;max-height:65vh;background:white}
+table{border-collapse:collapse;width:100%;text-align:left}td,th{padding:9px;border-bottom:1px solid #dde6ed;white-space:pre-wrap;min-width:60px}
+th{position:sticky;top:0;background:#dceaf3}tr:hover{background:#ecf8f6;cursor:pointer}td:nth-child(4){color:#006c63;font-weight:bold}
+#counter{color:#b6e5e0}dialog{border:none;box-shadow:0 15px 60px #17293440;border-radius:12px;width:min(640px,80%)}pre{white-space:pre-wrap;font:14px/1.7 Consolas,"Microsoft YaHei"}
+</style>
+<header><h1>MXF 配套人机模板　/　画面与软元件</h1><div id="counter"></div></header>
+<main><select id="screen"><option value="">全部画面</option></select><select id="kind"><option value="">全部类型</option></select>
+<input id="dev" placeholder="精确地址，如 M100"><input id="q" placeholder="搜索文字、ID、属性"><button id="reset">重置</button>
+<p id="info"></p><section><table><thead><tr><th>画面<th>对象 ID<th>种类<th>软元件<th>文字或注释<th>动作<th>X, Y<th>宽 × 高</tr></thead><tbody id="rows"></tbody></table></section>
+<p>点击行查看导出属性。数据来自 GT Designer3 离线副本，仅涵盖数据浏览器导出的字段。地址按原文匹配，未展开间接寻址或脚本。</p></main>
+<dialog id="details"><form method="dialog"><button>关闭</button></form><pre id="props"></pre></dialog>
+<script>
+const data=__DATA__, el=id=>document.getElementById(id);
+for(const key of ['screen','kind'])for(const v of new Set(data.map(r=>r[key])))el(key).add(new Option(v,v));
+el('counter').textContent=new Set(data.map(r=>r.screen)).size+' 个有记录的画面　/　'+data.length+' 条对象记录';
+function update(){
+ const value=k=>el(k).value.trim(), match=data.filter(r=>['screen','kind'].every(k=>!value(k)||value(k)==r[k])&&(!value('dev')||r.devices.includes(value('dev').toUpperCase()))&&JSON.stringify(r.fields).toLowerCase().includes(value('q').toLowerCase()));
+ el('info').textContent='匹配 '+match.length+' 项，涉及 '+new Set(match.map(r=>r.screen)).size+' 个画面';
+ el('rows').replaceChildren();
+ for(const r of match){const tr=el('rows').insertRow();for(const v of [r.screen,r.id,r.kind,r.devices.join(' · '),r.label,r.action,r.xy,r.size])tr.insertCell().textContent=v;
+ tr.onclick=()=>{el('props').textContent=JSON.stringify(r.fields,null,2);el('details').showModal()}}
+}
+document.querySelectorAll('select,input').forEach(e=>e.oninput=update);
+el('reset').onclick=()=>{document.querySelectorAll('select,input').forEach(e=>e.value='');update()};update()
+</script></html>
