@@ -1,5 +1,9 @@
 # 三菱 GT Designer3 MCP 0.6.5-rc1
 
+**中文使用说明书**　[阅读 PDF](docs/GT-Designer3-MCP_0.6.5-rc1_Manual_zh-CN.pdf)　[下载可编辑的 Word 版](docs/GT-Designer3-MCP_0.6.5-rc1_Manual_zh-CN.docx)
+
+首次使用可从第 3 页的 GOT1000 离线查址练习开始。第 5 页用 GOT3000 样例演示复制、移动和修改点动位，第 10 至 11 页提供全部工具速查表。本次 GOT1000 样例复制控件后，原厂编辑器未正常关闭临时副本，服务未发布修改件，详见第 9 页。
+
 本机 `gt_designer3` 通过 stdio 启动 `server.py`，当前提供 37 个工具。已运行的客户端需重新连接，再调用 `gt_status` 核对 `version` 为 `0.6.5-rc1`。编辑器版本列在 `installed` 中。
 
 ## 本版职责和迁移
