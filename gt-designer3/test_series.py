@@ -1,4 +1,4 @@
-"""MCP stdio regression. Uses only new local offline samples, requires foreground desktop."""
+"""MCP stdio regression. Uses only new local offline samples, uses isolated editor workers."""
 import asyncio
 import json
 from pathlib import Path

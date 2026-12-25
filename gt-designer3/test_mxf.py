@@ -1,5 +1,4 @@
 import asyncio
-import csv
 import json
 import sys
 import tempfile
@@ -48,20 +47,5 @@ async def verify():
         print('OK',inv['addresses'])
 
 
-def report():
-    data=records(path)
-    html=(base/'viewer.html').read_text('utf8').replace('__DATA__',json.dumps(data,ensure_ascii=False).replace('<',r'\u003c'))
-    (out/'MXF-画面查询.html').write_text(html,'utf8')
-    with (out/'MXF-地址交叉引用.csv').open('w',encoding='utf-8-sig',newline='') as file:
-        writer=csv.writer(file)
-        writer.writerow(['软元件','画面','对象ID','种类','文字或注释','引用字段','字段原文','偏置功能','偏置软元件','X,Y','原表记录号'])
-        refs=sorted([(d['device'],r,d) for r in data for d in r['refs']],key=lambda v:v[0])
-        for device,r,d in refs:
-            fields=r['fields']
-            writer.writerow([device,r['screen'],r['id'],r['kind'],r['label'],d['field'],d['raw'],fields.get('偏置功能',''),fields.get('偏置软元件',''),r['xy'],d['row']])
-        print(len(refs),'references')
-
-
 if __name__=='__main__':
     asyncio.run(verify())
-    report()

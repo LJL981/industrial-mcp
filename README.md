@@ -7,7 +7,7 @@
 | 服务 | 原配置 | 备份与恢复 |
 |---|---|---|
 | GX Works Agent | Codex 开 | [增强脚本](gxworks/enhance.py) 配合下方 0.6.1 发行包 |
-| 三菱 GT Designer3 | Codex 开 | [0.4 源码、依赖和离线样例](gt-designer3/)，支持 GOT1000、GOT2000、GOT3000，先按目录说明创建 Python 3.12 虚拟环境 |
+| 三菱 GT Designer3 | Codex 开 | [0.6.5-rc1 源码、依赖和离线样例](gt-designer3/)，支持 GOT1000、GOT2000、GOT3000。新增属性写入仅适配 GOT2000。按目录说明创建 Python 3.12 虚拟环境 |
 | iFA Evolution | Codex 开，WorkBuddy 关 | [PowerShell 脚本](ifa/) |
 | InoTouchPad V18 | Codex 开 | [Python 服务及 itpeasy](inotouchpad/) |
 | EPLAN | 两端开 | [Python 和 .NET 源文件](eplan/)，按上游说明重建虚拟环境和插件 |

@@ -1,4 +1,4 @@
-"""Foreground regression on a dedicated MXF lab copy. Never transfer these generated test files."""
+"""Isolated editor regression on a dedicated MXF lab copy. Never transfer these generated test files."""
 import asyncio
 import json
 import sys

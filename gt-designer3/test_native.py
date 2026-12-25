@@ -1,4 +1,4 @@
-"""Integration test for the MXF fixture. Pass --editor to run foreground checks."""
+"""Integration test for the MXF fixture. Pass --editor to run editor checks in an isolated desktop."""
 import asyncio
 import sys
 import json

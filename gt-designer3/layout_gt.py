@@ -7,6 +7,7 @@ import win32gui as gui
 import win32con as wc
 import win32process
 import active_gt
+from gt_background import require_private
 import subprocess
 import re
 from native_gt import APP
@@ -27,10 +28,22 @@ def editor(path):
     return series,exe
 
 
+def shown(hwnd):
+    # IsWindowVisible can be false for every window on a non-interactive station.
+    # Still exclude hidden tabs by checking WS_VISIBLE along the child chain.
+    for _ in range(64):
+        style=gui.GetWindowLong(hwnd,wc.GWL_STYLE)
+        if not style & wc.WS_VISIBLE:return False
+        if not style & wc.WS_CHILD:return True
+        hwnd=gui.GetParent(hwnd)
+        if not hwnd:return False
+    return False
+
+
 def children(hwnd,cls):
     result=[]
     def inspect(h,_):
-        if gui.IsWindowVisible(h) and gui.GetClassName(h)==cls:
+        if shown(h) and gui.GetClassName(h)==cls:
             result.append(h)
         return True
     gui.EnumChildWindows(hwnd,inspect,None)
@@ -65,7 +78,7 @@ def geometry(hwnd):
 def main_window(pid):
     matches=[]
     def check(hwnd,_):
-        if gui.IsWindowVisible(hwnd) and win32process.GetWindowThreadProcessId(hwnd)[1]==pid and active_gt.TITLE.match(gui.GetWindowText(hwnd)):
+        if win32process.GetWindowThreadProcessId(hwnd)[1]==pid and active_gt.TITLE.match(gui.GetWindowText(hwnd)):
             matches.append(hwnd)
         return True
     gui.EnumWindows(check,None)
@@ -80,12 +93,12 @@ def canvas(hwnd,screen):
     return only(children(frame,'AfxFrameOrView140u')+children(frame,'AfxFrameOrView90u'))
 
 
-def pause_until(check,seconds=4):
+def pause_until(check,seconds=4,*,interval=.12):
     end=time.monotonic()+seconds
     while time.monotonic()<end:
         v=check()
         if v:return v
-        time.sleep(.12)
+        time.sleep(interval)
     raise RuntimeError('未收到编辑器预期反馈')
 
 
@@ -123,31 +136,57 @@ class EditWindow:
         point=(round((x+w/2+18)*zoom/100),round((y+h/2+18)*zoom/100))
         if any(a<=0 or a>=b for a,b in zip(point,gui.GetClientRect(view)[2:])):
             raise ValueError('控件在当前画布视口外')
-        def visible():
-            pos=gui.ClientToScreen(view,point)
-            if gui.GetForegroundWindow()==self.h and gui.WindowFromPoint(pos)==view:return pos
-        try:
-            absolute=pause_until(visible,8)
-        except RuntimeError as exc:
-            raise RuntimeError("副本被遮挡或已离开前台，停止操作") from exc
-        if self.guard()!=view or visible()!=absolute:
-            raise RuntimeError("目标画布或窗口已变化")
-        win32api.SetCursorPos(absolute)
-        time.sleep(.2)
-        if visible()!=absolute or win32api.GetCursorPos()!=absolute:
-            raise RuntimeError("目标发生变化")
-        pos=win32api.MAKELONG(*point)
-        self.post(view,wc.WM_MOUSEMOVE,0,pos)
-        self.post(view,wc.WM_LBUTTONDOWN,wc.MK_LBUTTON,pos)
-        self.post(view,wc.WM_LBUTTONUP,0,pos)
-        time.sleep(.25)
-        if geometry(self.h)!=list(map(str,rect)):
-            raise ValueError(f'坐标核对未通过，实际 {geometry(self.h)}，期望 {rect}')
-        return geometry(self.h)
+        require_private()
+        if self.guard()!=view:
+            raise RuntimeError('目标画布已变化')
+        expected = tuple(map(str,rect))
+        controls = fields(self.h)
+        def selected():
+            return tuple(readtext(h) for h in controls)
+        # Designer checks the global pointer for mouse hit testing. Its native
+        # Tab traversal operates on the target canvas even without input focus.
+        seen = []
+        previous = selected()
+        if previous == expected:
+            return list(previous)
+        deadline = time.monotonic()+18
+        for step in range(512):
+            if time.monotonic()>deadline:
+                break
+            self.post(view,wc.WM_KEYDOWN,wc.VK_TAB,0x000f0001)
+            self.post(view,wc.WM_KEYUP,wc.VK_TAB,0xc00f0001)
+            end = time.monotonic()+.14
+            while True:
+                time.sleep(.012)
+                current = selected()
+                if current!=previous or time.monotonic()>end:break
+            if current==expected:
+                time.sleep(.04)
+                if self.guard()==view and selected()==expected:
+                    return list(current)
+                current = selected()
+            seen.append(current)
+            if len(seen)>=8 and seen[:4]==seen[-4:] and all(r[0] for r in seen[-4:]):break
+            previous = current
+        raise ValueError(f'后台遍历未匹配 {rect}，已检查 {len(seen)} 次选择，未使用鼠标')
 
     def resize(self,before,after,zoom):
         self.pick(before,zoom)
         current=list(before)
+        if self.series==1000 and tuple(before[2:])==tuple(after[2:]) and sum(abs(after[i]-before[i]) for i in (0,1))<=128:
+            # GTW can leave its coordinate editor in a modal state. For short
+            # translations use canvas nudges with readback after every batch.
+            for axis,keys in enumerate(((wc.VK_LEFT,wc.VK_RIGHT),(wc.VK_UP,wc.VK_DOWN))):
+                delta = after[axis]-current[axis]
+                view = self.guard()
+                key = keys[int(delta>0)]
+                scan = 1 | ((0x100 | win32api.MapVirtualKey(key,0))<<16)
+                for _ in range(abs(delta)):
+                    self.post(view,wc.WM_KEYDOWN,key,scan)
+                    self.post(view,wc.WM_KEYUP,key,scan|0xc0000000)
+                current[axis]=after[axis]
+                pause_until(lambda:geometry(self.h)==list(map(str,current)),3)
+            return self.pick(after,zoom)
         for i,value in enumerate(after):
             if value==current[i]:continue
             self.guard()
@@ -175,14 +214,22 @@ class EditWindow:
         self.guard()
         old=self.path.stat().st_mtime_ns
         self.post(self.h,wc.WM_COMMAND,0x2D7,0)  # GOT2000 1.410, Satellite accelerator table 1143, Ctrl+S
-        pause_until(lambda:self.path.exists() and self.path.stat().st_mtime_ns!=old,20)
+        try:
+            pause_until(lambda:self.path.exists() and self.path.stat().st_mtime_ns!=old,20)
+        except RuntimeError as exc:
+            raise RuntimeError('未收到副本保存确认') from exc
         time.sleep(.6)
         self.guard()
 
     def close(self):
         self.guard()
         self.post(self.h,wc.WM_CLOSE,0,0)
-        pause_until(lambda:not gui.IsWindow(self.h),12)
+        try:
+            pause_until(lambda:not gui.IsWindow(self.h),12)
+        except RuntimeError as exc:
+            h=dialog(self.pid,f'MELSOFT GT Designer3 (GOT{self.series})')
+            message=' '.join(readtext(item)[:100] for item in children(h,'Static')[:3]) if h else ''
+            raise RuntimeError(f'副本未正常关闭 {message}') from exc
         self.wait_closed()
 
     def wait_closed(self):
@@ -193,7 +240,8 @@ class EditWindow:
 
 
 
-def open_private(path,screen):
+def open_private(path,screen,*,report_ready=False):
+    require_private()
     path=Path(path).resolve(strict=True)
     series,exe=editor(path)
     launcher=MELSOFT/'GTD3 Startup/GTD3_Startup.exe' if series==2000 else exe
@@ -210,10 +258,24 @@ def open_private(path,screen):
                     return pid
             except RuntimeError:pass
     pid=pause_until(find,30)
-    time.sleep(1.2)
+    if report_ready and series==2000:
+        # The initial MDI title may precede the docking panes. Wait for the
+        # current editor's empty check panel, required by the report workflow.
+        def ready():
+            h=main_window(pid)
+            cp=check_panel(h)
+            return (gui.IsWindowEnabled(h) and set(cp)=={24744,24753,24746}
+                    and readtext(cp[24746])=='-' and active_gt.current_page(h))
+        pause_until(ready,8,interval=.06)
+    else:
+        time.sleep(1.2)
+    main=main_window(pid)
+    if not shown(main):
+        gui.ShowWindow(main,wc.SW_SHOWMAXIMIZED)
+        time.sleep(.3)
     current=active_gt.current_page(main_window(pid)).partition(':')[0]
     window=EditWindow(path,pid,current,proc)
-    if current!=screen:
+    if screen and current!=screen:
         window.close()
         raise ValueError(f'启动画面是 {current}，请核对参数 {screen}')
     return window
@@ -244,6 +306,7 @@ def check_moves(moves,width,height):
 
 
 def layout_copy(source,output,screen,moves,zoom,width,height):
+    if not screen:raise ValueError('坐标编辑必须明确指定目标画面号')
     check_moves(moves,width,height)
     def edit(w):
         for m in moves:w.pick(m.before,zoom)
@@ -258,7 +321,7 @@ def layout_copy(source,output,screen,moves,zoom,width,height):
 def dialog(pid,title):
     matches=[]
     def check(h,_):
-        if (win32process.GetWindowThreadProcessId(h)[1]==pid and gui.IsWindowVisible(h)
+        if (win32process.GetWindowThreadProcessId(h)[1]==pid and shown(h)
                and gui.GetClassName(h)=='#32770' and gui.GetWindowText(h)==title):
             matches.append(h)
         return True
@@ -306,8 +369,7 @@ def bit_action(w,rect,zoom,old,new=None):
     view=w.guard()
     x,y,width,height=rect
     point=(round((x+width/2+18)*zoom/100),round((y+height/2+18)*zoom/100))
-    if gui.ClientToScreen(view,point)!=win32api.GetCursorPos():
-        raise RuntimeError('坐标改变')
+    require_private()
     pos=win32api.MAKELONG(*point)
     w.post(view,wc.WM_LBUTTONDBLCLK,1,pos)
     w.post(view,wc.WM_LBUTTONUP,0,pos)
@@ -354,7 +416,7 @@ class BitChange(BaseModel):
 def _ready(path,output,screen):
     p=Path(path).resolve(strict=True)
     editor(p)
-    if not screen.startswith(('B-','W-')) or not screen[2:].isdecimal():
+    if screen and not re.fullmatch(r'[BW]-[0-9]+',screen):
         raise ValueError('启动画面号格式错误')
     if not p.is_file() or not 0<p.stat().st_size<=256*1024**2:
         raise ValueError('需要非空的单文件工程，最大 256 MiB')
@@ -366,11 +428,14 @@ def _ready(path,output,screen):
 
 def run_editor(path,output,screen,edit,verify):
     p,data,dest=_ready(path,output,screen)
-    temp=dest.with_name('G3'+uuid4().hex[:10]+p.suffix.upper())
+    from tempfile import gettempdir
+    require_private()
+    temp=Path(gettempdir())/('G3'+uuid4().hex[:10]+p.suffix.upper())
     with _lock,preserve(temp):
         with temp.open('xb') as f:f.write(data)
         try:
             window=open_private(temp,screen)
+            startup_screen=window.screen
             edit(window)
             window.save()
             window.close()
@@ -382,10 +447,10 @@ def run_editor(path,output,screen,edit,verify):
             updated=temp.read_bytes()
             if data==updated or p.read_bytes()!=data:
                 raise RuntimeError('源文件变化或副本未保存')
-            temp.rename(dest)
+            with dest.open("xb") as f:f.write(updated)
         except Exception as exc:
-            raise RuntimeError(f'未发布输出。请检查独立测试副本 {temp}。{exc}') from exc
-    return dict(output=str(dest),screen=window.screen,cold_reopen=True,verified=result,
+            raise RuntimeError(f'未发布输出。{exc}') from exc
+    return dict(output=str(dest),startup_screen=startup_screen,screen=window.screen,cold_reopen=True,verified=result,
                 source_sha256=digest(data),sha256=digest(updated),
                 note='仅验证列出的编辑器属性，未核验对象 ID、PLC 运行逻辑或现场设备。')
 
@@ -407,6 +472,7 @@ def create_base(path,output,screen,number,title):
 
 
 def duplicate(path,output,screen,source,target,zoom,width,height):
+    if not screen:raise ValueError('坐标编辑必须明确指定目标画面号')
     check_moves([Move(before=source,after=target)],width,height)
     def edit(w):
         w.pick(source,zoom)
@@ -425,6 +491,7 @@ def duplicate(path,output,screen,source,target,zoom,width,height):
 
 
 def update_bits(path,output,screen,changes,zoom):
+    if not screen:raise ValueError('坐标编辑必须明确指定目标画面号')
     if not 1<=len(changes)<=20 or len(set(c.rect for c in changes))!=len(changes):
         raise ValueError('需 1 至 20 个不同矩形')
     if any(c.old==c.new or min(c.rect)<0 or min(c.rect[2:])<2 or max(c.rect)>8192 for c in changes):
@@ -460,7 +527,19 @@ def check_panel(hwnd):
 def save_export(pid,dest):
     dest=Path(dest).resolve()
     if dest.suffix.lower()!='.csv' or dest.exists():raise ValueError('需要新的 CSV')
-    h=pause_until(lambda:dialog(pid,'另存为'),10)
+    try:
+        h=pause_until(lambda:dialog(pid,'另存为'),10)
+    except RuntimeError as exc:
+        state=[]
+        def scan(hwnd,_):
+            if win32process.GetWindowThreadProcessId(hwnd)[1]==pid and shown(hwnd):
+                if gui.GetClassName(hwnd)=='#32770':
+                    state.append([gui.GetWindowText(hwnd),[readtext(i)[:100] for i in children(hwnd,'Static')][:4]])
+                else:
+                    state.append(gui.GetClassName(hwnd))
+            return True
+        gui.EnumWindows(scan,None)
+        raise RuntimeError(f'未打开 CSV 另存为窗口 {state[:6]}') from exc
     if '.csv' not in readtext(child(h,'ComboBox',1136)).lower():raise ValueError('未识别为 CSV')
     edit=child(h,'Edit',1148)
     if readtext(edit):raise ValueError('目标路径非空')
@@ -546,10 +625,68 @@ def classic_check(w):
                 message=message,note='GOT1000 只确认检查结束，错误及警告数未知。')
 
 
-def data_check(path,screen,output=''):
-    import re
-    import tempfile
+def _wait_export_closed(path):
+    """The Save dialog can close before the CSV writer releases the file."""
+    import win32file
+    def ready():
+        try:
+            handle=win32file.CreateFile(str(path),wc.GENERIC_READ,wc.FILE_SHARE_READ,
+                                        None,wc.OPEN_EXISTING,0,None)
+        except win32file.error as exc:
+            if exc.winerror in (2,32,33):
+                return False
+            raise
+        try:
+            return win32file.GetFileSize(handle)>0
+        finally:
+            handle.Close()
+    pause_until(ready,10,interval=.035)
+
+
+def _check_open(w,folder,*,batch=False):
     from gtd_export import load_export
+    cp=check_panel(w.h)
+    if not cp and w.series==3000:
+        w.post(w.h,wc.WM_COMMAND,0x302,0)
+        cp=pause_until(lambda:check_panel(w.h),10)
+        pause_until(lambda:'警告' in readtext(cp[24746]),30)
+    elif not cp or readtext(cp[24746])!='-':
+        raise RuntimeError('数据检查面板缺失或已有历史结果')
+    check_options(w,cp,'s')
+    status=all_screens(w,cp)
+    for attempt in range(4):
+        if batch and not attempt:
+            # Require the final counters to stabilize, then still check the
+            # completion marker and count every row in the exported report.
+            def settled():
+                nonlocal status
+                current=readtext(cp[24746])
+                ok=current==status and len(re.findall(r'\d+',current))==2
+                status=current
+                return ok
+            time.sleep(.12)
+            pause_until(settled,5)
+        else:
+            time.sleep(1+attempt)
+        report=Path(folder)/f'result{attempt}.csv'
+        check_options(w,cp,'x')
+        save_export(w.pid,report)
+        if batch:_wait_export_closed(report)
+        else:time.sleep(.35)
+        rows=load_export(report)
+        totals=re.findall(r'\d+',readtext(cp[24746]))
+        if (len(totals)!=2 or len(rows)<5 or rows[1]!=['对象画面:全部画面']
+            or '数据检查结束' not in str(rows[-1])):continue
+        errors,warnings=map(int,totals)
+        details=rows[4:-1]
+        if (sum(r[1]=='错误' for r in details)==errors and sum(r[1]=='警告' for r in details)==warnings
+            and len(details)==errors+warnings):break
+    else:raise RuntimeError('检查结果尚未完成或明细受显示上限截断')
+    return report,errors,warnings,rows[3],details
+
+
+def data_check(path,screen,output=''):
+    import tempfile
     if output and (Path(output).exists() or Path(output).suffix.lower()!='.csv'):
         raise ValueError('请指定不存在的 CSV 文件')
     with _lock,tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as folder:
@@ -567,38 +704,15 @@ def data_check(path,screen,output=''):
                         with Path(output).open('x',encoding='utf-8-sig',newline='') as f:
                             csv.writer(f).writerows([['检查范围','检查项数','结果','错误','警告'],
                                 [summary['scope'],summary['checked_items'],summary['message'],'未知','未知']])
-                    return dict(summary,sha256=digest(data),output=output)
-                cp=check_panel(w.h)
-                if not cp and w.series==3000:
-                    w.post(w.h,wc.WM_COMMAND,0x302,0)
-                    cp=pause_until(lambda:check_panel(w.h),10)
-                    pause_until(lambda:'警告' in readtext(cp[24746]),30)
-                elif not cp or readtext(cp[24746])!='-':
-                    raise RuntimeError('数据检查面板缺失或已有历史结果')
-                check_options(w,cp,'s')
-                all_screens(w,cp)
-                for attempt in range(4):
-                    time.sleep(1+attempt)
-                    report=Path(folder)/f'result{attempt}.csv'
-                    check_options(w,cp,'x')
-                    save_export(w.pid,report)
-                    time.sleep(.35)
-                    rows=load_export(report)
-                    totals=re.findall(r'\d+',readtext(cp[24746]))
-                    if (len(totals)!=2 or len(rows)<5 or rows[1]!=['对象画面:全部画面']
-                        or '数据检查结束' not in str(rows[-1])):continue
-                    errors,warnings=map(int,totals)
-                    details=rows[4:-1]
-                    if (sum(r[1]=='错误' for r in details)==errors and sum(r[1]=='警告' for r in details)==warnings
-                        and len(details)==errors+warnings):break
-                else:raise RuntimeError('检查结果尚未完成或明细受显示上限截断')
+                    return dict(summary,startup_screen=w.screen,sha256=digest(data),output=output)
+                report,errors,warnings,columns,details=_check_open(w,folder)
             finally:
                 close_after_check(w)
         if p.read_bytes()!=data:raise RuntimeError('检查期间源文件发生变化')
         if output:
             with Path(output).open('xb') as file:file.write(report.read_bytes())
-        return dict(scope='全部画面',sha256=digest(data),errors=errors,warnings=warnings,
-                    output=output,columns=rows[3],items=details[:100])
+        return dict(scope='全部画面',startup_screen=w.screen,sha256=digest(data),errors=errors,warnings=warnings,
+                    output=output,columns=columns,items=details[:100])
 
 
 def browser_controls(w):
@@ -644,8 +758,61 @@ def profile(w,cp,name):
     return prev
 
 
-def export_objects(path,screen,output,mode='objects'):
+def _export_open(w,report,mode,series,*,batch=False):
     from gtd_export import load_export,records
+    prev=''
+    try:
+        cp=browser_controls(w)
+        if not cp or not shown(cp[1004]):
+            w.post(w.h,wc.WM_COMMAND,28955,0)
+            if not batch:time.sleep(.8)
+            def visible_browser():
+                controls=browser_controls(w)
+                if controls and (not batch or shown(controls[1004])):
+                    return controls
+            cp=pause_until(visible_browser,12)
+        if series==3000:prev=profile(w,cp,'Screen' if mode=='screens' else 'MCP_All')
+        if readtext(cp[1012])!='全部画面' or readtext(cp[1003]):
+            raise ValueError('数据浏览器需设为全部画面且无筛选')
+        if batch:
+            # A synchronous refresh prevents an old count from being accepted
+            # before the editor processes the button message.
+            if win32process.GetWindowThreadProcessId(cp[1004])[1]!=w.pid:
+                raise RuntimeError('更新按钮所属进程已变化')
+            gui.SendMessageTimeout(cp[1004],wc.BM_CLICK,0,0,2,40000)
+            previous=None
+            def finished():
+                nonlocal previous
+                count=readtext(cp[1008]).strip()
+                ok=(count.isdecimal() and count==previous and gui.IsWindowEnabled(cp[1004])
+                    and gui.IsWindowEnabled(cp[1005]) and gui.IsWindowEnabled(w.h))
+                previous=count
+                return ok
+            pause_until(finished,40)
+        else:
+            w.post(cp[1004],wc.BM_CLICK,0,0)
+            pause_until(lambda:readtext(cp[1008]).strip().isdecimal(),40)
+            time.sleep(1)
+        request_export(w,cp)
+        save_export(w.pid,report)
+        if batch:_wait_export_closed(report)
+        else:time.sleep(.4)
+        rows=load_export(report)
+        if mode=='screens':
+            if not {'画面','标题','种类'}.issubset(rows[4]):raise ValueError('画面列缺失')
+            items=[dict(screen=r[rows[4].index('画面')]) for r in rows[5:] if any(r)]
+            if len(items)>=1000:raise ValueError('画面清单可能已截断')
+        else:
+            items=records(report)
+            if len(rows[4])!={2000:106,3000:109}[series]:raise ValueError('请设置全部显示字段')
+        if len(items)!=int(readtext(cp[1008])) or len(items)>=10000 or '全部画面' not in str(rows[2]):
+            raise ValueError('结果可能截断或字段不全，请检查显示上限和全选字段设置')
+    finally:
+        if prev and gui.IsWindowEnabled(w.h):profile(w,cp,prev)
+    return rows,items
+
+
+def export_objects(path,screen,output,mode='objects'):
     from tempfile import TemporaryDirectory
     dest=Path(output).resolve()
     if dest.exists() or dest.suffix.lower()!='.csv':
@@ -660,39 +827,12 @@ def export_objects(path,screen,output,mode='objects'):
         with preserve(temp):
             temp.write_bytes(data)
             w=open_private(temp,screen)
-            prev=''
             try:
-                cp=browser_controls(w)
-                if not cp or not gui.IsWindowVisible(cp[1004]):
-                    w.post(w.h,wc.WM_COMMAND,28955,0)
-                    time.sleep(.8)
-                    cp=pause_until(lambda:browser_controls(w),12)
-                if series==3000:prev=profile(w,cp,'Screen' if mode=='screens' else 'MCP_All')
-                if readtext(cp[1012])!='全部画面' or readtext(cp[1003]):
-                    raise ValueError('数据浏览器需设为全部画面且无筛选')
-                w.post(cp[1004],wc.BM_CLICK,0,0)
-                pause_until(lambda:readtext(cp[1008]).strip().isdecimal(),40)
-                time.sleep(1)
-                request_export(w,cp)
-                save_export(w.pid,report)
-                time.sleep(.4)
-                rows=load_export(report)
-                if mode=='screens':
-                    if not {'画面','标题','种类'}.issubset(rows[4]):raise ValueError('画面列缺失')
-                    items=[dict(screen=r[rows[4].index('画面')]) for r in rows[5:] if any(r)]
-                    if len(items)>=1000:raise ValueError('画面清单可能已截断')
-                else:
-                    items=records(report)
-                    if len(rows[4])!={2000:106,3000:109}[series]:raise ValueError('请设置全部显示字段')
-                if len(items)!=int(readtext(cp[1008])) or len(items)>=10000 or '全部画面' not in str(rows[2]):
-                    raise ValueError('结果可能截断或字段不全，请检查显示上限和全选字段设置')
+                rows,items=_export_open(w,report,mode,series)
             finally:
-                try:
-                    if prev and gui.IsWindowEnabled(w.h):profile(w,cp,prev)
-                finally:
-                    close_after_check(w)
+                close_after_check(w)
         if p.read_bytes()!=data:raise RuntimeError('导出时源工程发生变化')
         with dest.open('xb') as f:f.write(report.read_bytes())
-        return dict(output=str(dest),source_sha256=digest(data),mode=mode,
+        return dict(output=str(dest),startup_screen=w.screen,source_sha256=digest(data),mode=mode,
                     objects=len(items) if mode=='objects' else None,columns=len(rows[4]),
                     screens=len(set(i['screen'] for i in items)),categories=rows[1][0])

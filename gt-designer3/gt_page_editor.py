@@ -1,0 +1,110 @@
+"""Native page navigation and clipboard for isolated editor jobs."""
+
+import ctypes
+import re
+from contextlib import contextmanager
+
+import pythoncom
+import win32clipboard as clip
+import win32con as wc
+import win32gui as gui
+
+import active_gt
+import layout_gt as gt
+from gt_checks import require
+
+
+def _command(w, command):
+    w.guard()
+    gt.require_private(clipboard=True)
+    w.post(w.h, wc.WM_COMMAND, command, 0)
+
+
+def _accessible(tree):
+    # Native TreeView item IDs map to MSAA child IDs, independent of DPI or scroll.
+    obj = ctypes.c_void_p()
+    iid = (ctypes.c_ubyte * 16).from_buffer_copy(
+        bytes(pythoncom.MakeIID("{618736E0-3C3D-11CF-810C-00AA00389B71}"))
+    )
+    rc = ctypes.oledll.oleacc.AccessibleObjectFromWindow(
+        ctypes.c_void_p(tree), -4, ctypes.byref(iid), ctypes.byref(obj)
+    )
+    require(rc == 0 and obj.value, "无法读取画面树")
+    try:
+        return pythoncom.ObjectFromAddress(obj.value, pythoncom.IID_IDispatch)
+    finally:
+        table = ctypes.cast(obj, ctypes.POINTER(ctypes.POINTER(ctypes.c_void_p))).contents
+        ctypes.WINFUNCTYPE(ctypes.c_ulong, ctypes.c_void_p)(table[2])(obj)
+
+
+def _select(tree, screen):
+    family, n = screen.split("-")
+    group = {"W": "窗口画面", "B": "基本画面"}[family]
+    acc = _accessible(tree)
+
+    def nodes(parent):
+        item = gui.SendMessage(tree, 0x110A, 4 if parent else 0, parent)
+        for _ in range(10000):
+            if not item:
+                return
+            ident = gui.SendMessage(tree, 0x112B, item, 0)
+            require(ident, "未取得画面树编号")
+            title = acc.Invoke(-5003, 0, pythoncom.DISPATCH_PROPERTYGET, True, ident)
+            yield item, (title or "").strip()
+            item = gui.SendMessage(tree, 0x110A, 1, item)
+        raise ValueError("画面树超过读取上限")
+
+    roots = list(nodes(0))
+    candidates = roots[:]
+    if len(roots) == 1:
+        gui.SendMessage(tree, 0x1102, 2, roots[0][0])
+        candidates.extend(nodes(roots[0][0]))
+    categories = [key for key, title in candidates if group in title]
+    require(
+        len(categories) == 1, f"画面树未找到唯一的 {group}，类别 {[t[:16] for _, t in candidates[:8]]}"
+    )
+    category = categories[0]
+    gui.SendMessage(tree, 0x1102, 2, category)
+    pages = list(nodes(category))
+    selected = [key for key, title in pages if re.match(rf"^(?:{family}-)?0*{n}(?![0-9])", title)]
+    require(len(selected) == 1, f"未找到唯一画面 {screen}，前缀 {[t[:5] for _, t in pages[:3]]}")
+    node = selected[0]
+    gui.SendMessage(tree, 0x110B, 9, node)
+    require(gui.SendMessage(tree, 0x110A, 9, 0) == node, "画面树选中失败")
+
+
+def open_page(w, screen, *, interval=0.12):
+    if screen == w.screen:
+        return w.guard()
+    _command(w, 0x2E7)
+    dlg = gt.pause_until(lambda: gt.dialog(w.pid, "打开画面"), interval=interval)
+    try:
+        tree = gt.child(dlg, "SysTreeView32", 6558)
+        _select(tree, screen)
+        btn = gt.child(dlg, "Button", 6595)
+        require("打开" in gt.readtext(btn) and gui.IsWindowEnabled(btn), "打开按钮不可用")
+        w.post(btn, wc.BM_CLICK, 0, 0)
+        gt.pause_until(lambda: not gui.IsWindow(dlg), interval=interval)
+    finally:
+        if gui.IsWindow(dlg) and gt.dialog(w.pid, "打开画面") == dlg:
+            w.post(dlg, wc.WM_CLOSE, 0, 0)
+            gt.pause_until(lambda: not gui.IsWindow(dlg))
+    gt.pause_until(lambda: active_gt.current_page(w.h).startswith(screen + ":"), interval=interval)
+    w.screen = screen
+    return w.guard()
+
+
+@contextmanager
+def _clipboard():
+    gt.require_private(clipboard=True)
+    clip.OpenClipboard()
+    try:
+        yield
+    finally:
+        clip.CloseClipboard()
+
+
+def _write(data):
+    clip.EmptyClipboard()
+    for kind, value in data.items():
+        clip.SetClipboardData(kind, value)

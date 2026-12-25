@@ -29,6 +29,8 @@ def readfile(path):
 
 
 def invoke(root, data, edits=None):
+    from gt_background import require_private
+    require_private()
     if not (APP/'GTD3COMServer.dll').is_file():
         raise FileNotFoundError('未找到 GOT2000 原厂 COM 组件')
     root=Path(root)

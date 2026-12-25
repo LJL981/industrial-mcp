@@ -3,8 +3,10 @@ $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName UIAutomationClient
 $automation = [System.Windows.Automation.AutomationElement]
 $items = foreach ($process in Get-Process -Name GTD3,GTD3_2000,GTD3_3000 -ErrorAction SilentlyContinue) {
-    if (!$process.MainWindowHandle) {continue}
-    $window = $automation::FromHandle($process.MainWindowHandle)
+    $handle = $process.MainWindowHandle
+    if ($handle -eq [IntPtr]::Zero) {continue}
+    try { $window = $automation::FromHandle($handle) } catch { continue }
+    if ($null -eq $window) {continue}
     $result = [ordered]@{pid=$process.Id; title=$process.MainWindowTitle; executable=$process.Path}
     $nodes = $window.FindAll([System.Windows.Automation.TreeScope]::Descendants,[System.Windows.Automation.Condition]::TrueCondition)
     $panes = foreach ($node in $nodes) {
