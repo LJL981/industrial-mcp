@@ -3,7 +3,7 @@
 **Industrial Automation MCP Collection for Windows — PLC, HMI & Electrical Design**  
 **工业自动化 MCP 合集 · PLC 编程、触摸屏工程与电气设计**
 
-> **12 项服务 · Codex 与 WorkBuddy 配置模板 · 三菱离线测试样例 · SHA-256 文件校验**
+> **13 项服务 · Codex 与 WorkBuddy 配置模板 · 三菱离线测试样例 · SHA-256 文件校验**
 
 ![Platform](https://img.shields.io/badge/Platform-Windows-0078D6)
 [![Codex](https://img.shields.io/badge/Codex-TOML-181717)](codex.example.toml)
@@ -46,11 +46,12 @@
 | TIA V20 虚拟机 | Codex 开 | 仅 SSH 模板，另行配置虚拟机、主机指纹和密钥，远端服务未复制 |
 | SeedAgent TIA | WorkBuddy 关 | 仅启动模板，需另装 SeedAgent TiaProgrammingAgent 1.0.0 |
 
-### HMI 触摸屏工程（3 项）
+### HMI 触摸屏工程（4 项）
 
 | 服务 | 备份时的客户端状态 | 文件与恢复说明 |
 |---|---|---|
 | 三菱 GT Designer3 | Codex 开 | [0.6.5-rc1 冻结快照](https://github.com/LJL981/industrial-mcp/tree/gt-designer3-v0.6.5-rc1/gt-designer3) · [源码、依赖和离线样例](gt-designer3/)，[中文说明书 PDF](gt-designer3/docs/GT-Designer3-MCP_0.6.5-rc1_Manual_zh-CN.pdf) 和 [Word 版](gt-designer3/docs/GT-Designer3-MCP_0.6.5-rc1_Manual_zh-CN.docx)。支持 GOT1000、GOT2000、GOT3000。新增属性写入仅适配 GOT2000。按目录说明创建 Python 3.12 虚拟环境 |
+| 基恩士 VT STUDIO Ver.8G | 源码快照，未加入配置模板 | [V1.5.0 冻结基线](https://github.com/LJL981/industrial-mcp/tree/keyence-vtstudio-mcp-v1.5.0/keyence-vtstudio-mcp) · [使用说明](keyence-vtstudio-mcp/README.md) · [验证记录及后续计划](keyence-vtstudio-mcp/PLAN.md)。15 个工具，编辑与原厂检查限简体中文 VT5 8.56，未做设备或现场验证。 |
 | InoTouchPad V18 | Codex 开 | [Python 服务及 itpeasy](inotouchpad/) |
 | Pro-face GP-Pro EX | Codex 开 | [本机源码副本](proface/)，参考[上游](https://github.com/jkdodin2003/proface-gpproex-mcp)构建，未验证与安装版逐字节一致 |
 
