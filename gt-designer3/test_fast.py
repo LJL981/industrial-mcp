@@ -21,7 +21,7 @@ class Guards(unittest.TestCase):
                 result = folder/'report.csv'
                 result.write_bytes(b'check')
                 return result,0,1,[],[]
-            with patch.object(gt_fast.gt,'editor',return_value=(2000,None)), \
+            with patch("gt_display.read_display",return_value={}), patch.object(gt_fast.gt,'editor',return_value=(2000,None)), \
                  patch.object(gt_fast.gt,'open_private',return_value=window) as opened, \
                  patch.object(gt_fast.gt,'close_after_check') as closed, \
                  patch.object(gt_fast.gt,'_export_open',side_effect=export), \

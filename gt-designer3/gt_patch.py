@@ -160,13 +160,15 @@ def capture(w, pages, dest):
 def preview(source, output, sha, screens):
     with private_project(source, output, sha) as (_, tmp, dest, sha, timer):
         with session(tmp, "") as w:
+            from gt_display import read_display
+            display = read_display(w)
             data, check, *_ = reports(w, dest / "audit", timer, "original")
             pages = pick(grouped(data), screens)
             capture(w, pages, dest / "preview")
         timer.mark("capture")
     return dict(
         output=str(dest),
-        screens=pages,
+        screens=pages, display=display,
         source_sha256=sha,
         check=check,
         **timer.report(),
@@ -242,6 +244,8 @@ def apply(source, output, expected, changes, previews):
     with private_project(source, output, expected) as (p, tmp, dest, sha, timer):
         checkpoint = load_checkpoint(p, sha)
         with session(tmp, "") as w:
+            from gt_display import read_display
+            display = read_display(w)
             startup = w.screen
             timer.mark("open")
             data, check, first, cache_hit = baseline(w, p, dest / "before", timer, checkpoint)
@@ -290,7 +294,7 @@ def apply(source, output, expected, changes, previews):
             sha256=digest(saved),
             verified=verified,
             report_key=report_key(csv.read_bytes(), last.read_bytes()),
-            baseline_cached=cache_hit,
+            baseline_cached=cache_hit, display=display,
             before=check,
             after=result,
             cold_reopen=True,

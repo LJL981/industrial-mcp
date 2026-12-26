@@ -11,6 +11,9 @@ from pathlib import Path
 from typing import Literal
 from functools import wraps
 import gt_background
+import gt_profiles
+import time
+import gt_diagnostics as diagnostics
 
 import olefile
 import win32api
@@ -24,15 +27,33 @@ SCOPE = ("风格选择、版式设计、素材制作、业务决策和展示报�
 
 
 class EngineeringMCP(FastMCP):
+    profile = 'full'
+
     async def call_tool(self, name, arguments):
-        # FastMCP otherwise drops unknown top-level arguments before dispatch.
+        start = time.perf_counter()
         tool = self._tool_manager.get_tool(name)
-        if tool is None:
-            raise ToolError(f"工具未提供 {name}。请刷新工具清单。{SCOPE}")
-        unknown = arguments.keys() - tool.parameters["properties"].keys()
-        if unknown:
-            raise ToolError(f"{name} 未执行，含未声明参数 {sorted(unknown)}。{SCOPE}")
-        return await super().call_tool(name, arguments)
+        code = "CANCELLED"
+        try:
+            if tool is None:
+                code = "UNKNOWN_TOOL"
+                raise ToolError(f"工具未提供 {name}。请刷新工具清单。{SCOPE}")
+            # FastMCP otherwise silently drops extra fields.
+            schema = tool.parameters
+            unknown = arguments.keys() - schema["properties"].keys()
+            missing = set(schema.get("required", [])) - arguments.keys()
+            if unknown or missing:
+                code = "INVALID_ARGUMENTS"
+                raise ToolError(f"{name} 未执行，含未声明参数 {sorted(unknown)}，缺少 {sorted(missing)}。{SCOPE}")
+            try:
+                result = await super().call_tool(name, arguments)
+            except Exception as exc:
+                from pydantic import ValidationError
+                code = "INVALID_ARGUMENTS" if isinstance(exc.__cause__, ValidationError) else "TOOL_ERROR"
+                raise
+            code = diagnostics.outcome(result)
+            return result
+        finally:
+            diagnostics.record(self.profile, tool.name if tool else None, code, start)
 
 
 app = EngineeringMCP("GT Designer3", instructions=(
@@ -55,8 +76,8 @@ def page(rows, offset, limit):
 
 
 @app.tool(annotations=read)
-def gt_status() -> dict[str, object]:
-    """读取已安装编辑器文件版本和运行窗口。关于窗口可见时报告完整版本号。"""
+def gt_status(timings: bool=False) -> dict[str, object]:
+    """timings=true 可获取当前服务进程各工具耗时统计。读取已安装编辑器文件版本和运行窗口。关于窗口可见时报告完整版本号。"""
     installed = {}
     for model, exe in [('1000','GTD3'),('2000','GTD3_2000'),('3000','GTD3_3000')]:
         path = root / exe / ('' if model=='1000' else 'App') / (exe+'.exe')
@@ -68,7 +89,7 @@ def gt_status() -> dict[str, object]:
     result = subprocess.run([shell,'-NoProfile','-NonInteractive','-ExecutionPolicy','Bypass',
                              '-File', Path(__file__).with_name('live.ps1')],
                             capture_output=True, timeout=20, creationflags=subprocess.CREATE_NO_WINDOW)
-    return dict(version=gt_background.VERSION,execution='isolated',clipboard='private_station_or_blocked',screen_auto=['audit','check','export','new_screen','patch','batch_layout','preview'],installed=installed, running=json.loads(result.stdout.decode('utf-8-sig'))
+    return dict(**({"timings":{k:v.copy() for k,v in diagnostics.STATS.items()}} if timings else {}),ok=not result.returncode,version=gt_background.VERSION,profile=app.profile,diagnostics=diagnostics.enabled(),tools=len(app._tool_manager.list_tools()),execution='isolated',clipboard='private_station_or_blocked',screen_auto=['audit','check','export','new_screen','patch','batch_layout','preview'],installed=installed, running=json.loads(result.stdout.decode('utf-8-sig'))
                 if not result.returncode else None, error=result.stderr.decode('utf8','replace')[:400])
 
 
@@ -452,6 +473,7 @@ from native_gt import CommentEdit
 from layout_gt import Move,layout_copy
 from gt_batch import Placement
 from gt_patch_native import PropertyChange
+from gt_palette import PaletteChange
 
 
 @app.tool(annotations=read)
@@ -600,7 +622,7 @@ def gt_project_audit(output: str='',screen: str='',path: str='',pid: int=0) -> d
                     completed=result['completed'],checked_items=result['checked_items'],
                     objects=table['objects'],screens=table['screens'],opens=1,
                     source_sha256=table['source_sha256'],export=table['output'],check=str(result['output']),
-                    note=table['note']+result['note'])
+                    display=result.get('display',{}),note=table['note']+result['note'])
     return audit(source,screen,output)
 
 
@@ -637,9 +659,14 @@ def gt_design_verify(original: str, modified: str, screens: list[str] | None=Non
 
 @editor_tool(annotations=create)
 def gt_gtx_patch(path: str, output: str, expected_sha256: str=Field(pattern=r"^[0-9a-fA-F]{64}$"),
-                 changes: list[PropertyChange]=Field(min_length=1,max_length=160),
+                 changes: list[PropertyChange | PaletteChange]=Field(min_length=1,max_length=160),
                  previews: bool=False,pid: int=0) -> dict[str,object]:
-    """GOT2000 1.410。按明确的 screen、id、field、before（对象表原值）、after（六位 RGB）修改副本。仅支持简单注释文本颜色、双状态 Rect_12 开关 OFF 图形颜色。1 至 160 项，每个编号仅一次。按 RGB565 精度回读，保留 JPEG。新目录含 project.GTX、receipt.json、原厂前后检查及可选截图。"""
+    """GOT2000 1.410。按明确的 screen、id、field、before（对象表原值）、after（六位 RGB）修改副本。另支持单个 A1 SW_02 位开关，field=OFF图形库配色，before、after 为蓝色或红色，ON 必须为蓝色。RGB 仅支持简单注释文本颜色、双状态 Rect_12 开关 OFF 图形颜色。1 至 160 项，每个编号仅一次。按 RGB565 精度回读，保留 JPEG。新目录含 project.GTX、receipt.json、原厂前后检查及可选截图。"""
+    if any(isinstance(c, PaletteChange) for c in changes):
+        if len(changes)!=1:
+            raise ValueError("图形库配色每次限一个对象，不可混批")
+        import gt_palette
+        return gt_palette.apply(active_gt.resolve(path,pid),output,expected_sha256,changes[0])
     from gt_patch import apply
     return apply(active_gt.resolve(path,pid),output,expected_sha256,changes,previews)
 
@@ -652,5 +679,9 @@ def gt_design_preview(path: str, output: str, expected_sha256: str, screens: lis
     return preview(active_gt.resolve(path,pid),output,expected_sha256,screens)
 
 
+gt_profiles.configure(app, gt_profiles.parse() if __name__ == '__main__' else 'full', SCOPE)
+
 if __name__ == '__main__':
+    from gt_context import Store
+    Store().sweep()
     app.run(transport="stdio")

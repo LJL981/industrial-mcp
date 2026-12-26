@@ -22,7 +22,7 @@ import win32job as job
 import win32process as proc
 import win32service as ws
 
-VERSION = '0.6.5-rc1'
+VERSION = '0.8.3'
 HERE = Path(__file__).resolve()
 TIMEOUT = 180
 JOB_LOCK = r'Local\GTDesigner3_MCP_061'
@@ -207,7 +207,7 @@ def _publish(data, temporary, final):
     temporary.rename(final)
 
 
-async def execute(tool, params, timeout=None, progress=None):
+async def execute(tool, params, timeout=None, progress=None, cancelled=None):
     import anyio
     from contextlib import ExitStack
     from pydantic_core import to_jsonable_python
@@ -242,6 +242,24 @@ async def execute(tool, params, timeout=None, progress=None):
         if event.WaitForSingleObject(lock,0)!=wc.WAIT_OBJECT_0:
             raise RuntimeError('另一个 GT 后台任务正在运行，请等待该任务结束')
         stack.callback(event.ReleaseSemaphore,lock,1)
+        if tool == "gt_gtx_patch":
+            # Same fast rejection for legacy and compact entry points. Native verification remains mandatory.
+            from gt_context import Store, key
+            from gt_patch_native import prepare, PropertyChange
+            from gtd_export import records
+            sha = params["expected_sha256"].lower()
+            pid = key("P", str(Path(params["path"]).resolve()).casefold(), sha)
+            table = Store().cached(pid)
+            from gt_palette import PaletteChange, preflight
+            from pydantic import TypeAdapter
+            changes = TypeAdapter(list[PropertyChange | PaletteChange]).validate_python(params["changes"])
+            if any(isinstance(c,PaletteChange) for c in changes):
+                if len(changes)!=1:
+                    raise ValueError("图形库配色每次限一个对象")
+                if table:
+                    preflight(records(table),changes[0])
+            elif table:
+                prepare(records(table),changes)
         folder = stack.enter_context(_workspace(prefix='GTjob_'))
         final = None
         if params.get('output'):
@@ -257,6 +275,8 @@ async def execute(tool, params, timeout=None, progress=None):
             with _job(folder,private_station) as process:
                 last_update = None
                 while event.WaitForSingleObject(process,0)==wc.WAIT_TIMEOUT:
+                    if cancelled and cancelled():
+                        raise InterruptedError('已取消隔离任务，未发布输出')
                     if time.monotonic()-start >= timeout:
                         raise TimeoutError(f'{tool} 超过 {timeout} 秒，已停止后台任务，未发布输出')
                     if progress and (folder/'progress.json').exists():
@@ -277,11 +297,31 @@ async def execute(tool, params, timeout=None, progress=None):
             raise RuntimeError(response['error'])
         result = response['result']
         await anyio.lowlevel.checkpoint()
+        if cancelled and cancelled():
+            raise InterruptedError('已取消隔离任务，未发布输出')
         if final:
             expected = result.get('source_sha256') or result.get('sha256')
             if expected and digest(Path(params['path']).read_bytes()) != expected:
                 raise RuntimeError('发布前源工程已变化，未输出')
             _publish(result,temporary,final)
+        if final and tool in ("gt_project_audit","gt_design_preview","gt_gtx_patch") and result.get("display"):
+            # Reuse the exact object table from this isolated operation, including the cold-reopened copy.
+            from gt_context import Store
+            from contextlib import suppress
+            with suppress(OSError, ValueError, KeyError):
+                store = Store()
+                if tool=="gt_gtx_patch":
+                    project_file, csv = final/"project.GTX", final/"after"/"objects.csv"
+                    expected = result["sha256"]
+                else:
+                    project_file = Path(params["path"])
+                    csv = final/"audit"/"objects.csv" if tool=="gt_design_preview" else final/"objects.csv"
+                    expected = result["source_sha256"]
+                if csv.is_file():
+                    info = store.info(project_file)
+                    if info["sha256"]==expected:
+                        store.seed_cache(info["project_id"],csv,result["display"])
+                        result["object_cache_seeded"] = True
         result.update(execution='private_window_station' if private_station else 'private_desktop',elapsed_seconds=round(time.monotonic()-start,3))
         return result
 

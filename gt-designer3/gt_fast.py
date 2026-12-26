@@ -30,7 +30,13 @@ def session(temp, screen):
     window = gt.open_private(temp,screen,report_ready=Path(temp).suffix.lower()=='.gtx')
     try:
         yield window
-    finally:
+    except BaseException as original:
+        try:
+            gt.close_after_check(window)
+        except Exception as cleanup:
+            original.add_note(f"关闭隔离窗口时另有异常 {type(cleanup).__name__}")
+        raise
+    else:
         gt.close_after_check(window)
 
 
@@ -62,11 +68,13 @@ def audit(source, screen, output):
         write(temp,data)
         with preserve(temp), session(temp,screen) as w:
             timer.mark('open')
+            from gt_display import read_display
+            display = read_display(w)
             _,summary,csv,report = reports(w,Path(work)/'audit',timer,'audit')
         require(p.read_bytes()==data, '检查期间源文件已变化')
         dest.mkdir()
         write(dest/'objects.csv',csv.read_bytes())
         write(dest/'check.csv',report.read_bytes())
         timer.mark('close_output')
-        return dict(**summary,startup_screen=w.screen,source_sha256=digest(data),export=str(dest/'objects.csv'),
+        return dict(**summary,display=display,startup_screen=w.screen,source_sha256=digest(data),export=str(dest/'objects.csv'),
                     check=str(dest/'check.csv'),opens=1,**timer.report())

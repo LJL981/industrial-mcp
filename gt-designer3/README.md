@@ -1,10 +1,112 @@
-# 三菱 GT Designer3 MCP 0.6.5-rc1
+# 三菱 GT Designer3 MCP 0.8.3
+
+Windows x64，CPython 3.12 x64，MCP stdio。使用原厂功能需有匹配的 GT Designer3 安装。工程只读查询与副本编辑共用同一套后台执行核心。参见 [版本计划与验证范围](V0.8.3-PLAN.md)。
+
+## 0.8.3 新增能力
+
+使用完整离线包升级，解压到新的可写目录后执行 `.\Upgrade.ps1 -From 'D:\原安装目录'`。按生成的配置切换客户端，重连后用 gt_status 验证 0.8.3。无需给其他智能体提供客户工程或测试脚本。
+
+### 型号与分辨率
+
+gt_check 原厂检查和 gt_project_audit 的 display 返回可读取的原厂显示信息。gt_project_summary 用工程标识读取时返回以下字段，Lite 使用 gt_check 的 summary 模式。仅传 CSV 无法确认工程设置。GTW 需要执行原厂检查才能从状态栏读取型号族。
+
+| 字段 | 解释 |
+|---|---|
+| model、model_is_family | 原厂可见的型号标签及是否带通配符，完整型号未知时不推断 |
+| logical_resolution、resolution | 原厂逻辑宽高，作为几何检查依据，未知为 null |
+| resolution_source、resolution_verified | 尺寸来源及是否有逻辑尺寸证据 |
+| preview_resolution、preview_scale | 同版基本画面截图尺寸及与逻辑画布的比例，须传 preview_task，不能作为逻辑宽高 |
+
+需要截图时先调用 gt_preview，再把 task_id 传给 gt_project_summary 的 preview_task。检查、截图及改色副本可自动复用已核验对象表，返回 object_cache_seeded 时表示已生成缓存。gt_navigation_check 第一页的 by_screen 列出各页实际调用和跳转，避免凭印象补写导航按钮。
+
+### A1 图形库位开关
+
+先调用 gt_capabilities 或 Lite 的 gt_check capabilities。color_edit_supported 仅代表原有 RGB 路径。用户明确要求切换原厂蓝色和红色时，核对 palette_change 返回值，再将其作为 gt_modify 的 changes 唯一一项。Full 也支持 gt_gtx_patch 的相同变化项。请勿将任意 RGB 请求近似成预设色。以下为参数示例，画面、编号与原值必须通过预检确认。
+
+```json
+{"project_id":"P…","changes":[{"screen":"B-1","id":10001,"field":"OFF图形库配色","before":"蓝色","after":"红色"}]}
+```
+
+仅支持 GOT2000 1.410.0.3 的 GTX、A1 SW_02 位开关、ON 蓝色，单个 OFF 蓝红互换。必须通过原厂冷重开、状态图像、预览范围和全字段检查。输出为新目录，含 project.GTX、receipt.json 和原厂前后截图。限制及失败条件见版本记录。
+
+## 0.8.1 快速核查
+
+先调用 gt_status。已取得 gt_project_audit 的 export 和 check 两个文件时可以直接复算。除 gt_audit_compare 外，以下 source 均传对象 CSV 路径或 gt_project_info 返回的 project_id。首次用标识读取 GTX、GTY 需要隔离导出。以下参数名与 MCP 工具一致。
+
+| 工具 | 参数与结果 |
+|---|---|
+| gt_project_summary | source，统计画面、控件、地址。传工程标识时可用 preview_task 指定同版 gt_preview 任务，返回基本画面像素及来源 |
+| gt_capabilities | source、screen、object_id。RGB 改色前检查 color_edit_supported，预设色另查 palette_change。对应操作不支持时停止，不要自行绕过或修改服务内部程序 |
+| gt_geometry_check | source、width、height。mode 可选 input、outside、area、all，intersection 为 [x,y,宽,高] |
+| gt_address_summary | source，可选 screen。objects 为引用对象数，fields 为来源字段数，monitor_words 是已识别的直接监视字占用 |
+| gt_navigation_check | source。unmatched 为对象表未覆盖的目标及引用数，unresolved 为无法静态判断目标的记录数 |
+| gt_audit_compare | export、check、width、height。必须来自同次原厂导出，返回 both、native_only、geometry_only。另需确认分辨率 |
+
+明细使用 offset、limit 分页。Lite 的 gt_check 可按 mode 选择 summary、navigation、addresses、input、outside、capabilities，仍需 project_id。默认 native 执行原厂检查。gt_status 传 timings=true 返回当前服务进程各工具调用次数、总耗时、峰值毫秒及失败次数，不含模型推理。升级时按下文使用新目录，原版本不自动覆盖。
+
+## 0.8.0 稳定性更新
+
+- 原厂组合检查完成后将对象表写入缓存。服务启动时只清理超过 7 天、索引和内容校验匹配且没有被占用的缓存对。保留所有回执、图片和修改后的工程。项目标识仍使用 v07 存储路径，旧版 GTX 写入回执可复用。
+- 可选诊断默认关闭。在客户端为服务进程设置环境变量 GT_MCP_DIAGNOSTICS=1 并重连。gt_status 中 diagnostics 为 true 表示已启用。日志在 %LOCALAPPDATA%\GTDesigner3-MCP\diagnostics，每个进程独立 JSONL，约 1 MiB 停写。仅记录时间、模式、已注册工具名、固定结果码和耗时，不写参数、路径、原始异常或工程内容。关闭后重连生效。分享前仅选本次 JSONL，切勿发送整个数据目录。
+- 一键自检可用安装目录的 .\.venv\Scripts\python.exe -B -X utf8 selftest.py。检查 stdio、注册、错误处理、脱敏和离线查址。原厂编辑器版本见 installed；没有原厂编辑器时离线自检仍可能通过。
+- 并行升级时将新版解压到新的可写目录，执行 .\Upgrade.ps1 -From 'D:\GT旧版'。仅迁移已保存的模式并生成新示例，不覆盖旧安装或脚本。此前无模式配置时默认生成 Full。客户端切换到新示例后重连并核对版本。回退时切回旧条目。
+- 卸载前断开该安装的所有客户端，移除对应服务条目，执行 .\Uninstall.ps1 -WhatIf 预览，执行 .\Uninstall.ps1 回收由安装器创建的独立 .venv。保留配置、源码、缓存、诊断与工程成果。不要把个人资料或工程放入 .venv。
+- [跨智能体盲测清单](BLIND-TEST.md) 仅用于验收，实际外部智能体成绩尚未取得。旧版说明书仅供原接口参考。
+
+## 安装和切换
+
+将完整离线 ZIP 解压到新的可写目录，在该目录使用 PowerShell。不要覆盖旧版虚拟环境。安装脚本会核验文件、从内置 wheel 安装依赖、运行本地 stdio 自检并生成配置示例。源码检出不带 wheel，可在单独的虚拟环境按 requirements.txt 安装，再运行 Configure.ps1。
+
+```powershell
+.\Install.ps1
+.\Configure.ps1 -Client Cherry -Mode Lite
+.\Configure.ps1 -Client Codex -Mode Full
+```
+
+首次安装也可用 `.\Install.ps1 -Client Cherry -Mode Lite`。如找不到解释器，增加 `-PythonExe C:\Python312\python.exe`。已有安装切换时仅运行 Configure.ps1。将 profiles 中对应的 client-cherry.mcp.json 或 client-codex.toml 条目合并到客户端，保留原有其他服务。切换模式后重连，调用 gt_status 核对 version、profile、tools。服务不直接改写客户端设置。使用同一份配置示例的客户端会共用模式，要独立切换请分别指定不同 Client 名称。
+
+| 模式 | 工具数 | 使用范围 |
+|---|---:|---|
+| Lite | 10 | 最小查询和受限的组合操作 |
+| Standard | 26 | 新增下列六个分析入口。 增加工程查找、连接、样例、原厂检查导出、系列编辑和编号核对 |
+| Full | 52 | 保留原有 46 个工具，并提供六个分析入口 |
+
+直接运行 `python server.py` 默认 Full，兼容旧启动命令。优先级为显式 `--profile lite` 等参数、`--client cherry` 对应的本地模式文件、Auto。首次安装默认生成 Auto 配置。Auto 读取客户端传入的 GT_MCP_CAPABILITY，small 选 Lite，large 选 Full，未提供或未知选 Standard。默认安装会探测常见客户端目录并为找到的客户端生成示例，不凭客户端名猜测模型，不读取密钥，不访问模型 API。客户端标识限英文字母、数字、下划线及连字符。精简模式只缩小工具清单，不能作为权限隔离。
+
+## Lite 快速验证
+
+先调用 gt_status。以下为依次调用的工具和参数，路径按实际解压位置替换，P… 和 T… 用返回值替换。
+
+```text
+gt_project_info  {"path":"D:\\GT\\samples\\Sample1000.GTW"}
+gt_screen_list   {"project_id":"P…"}
+gt_screen_read   {"project_id":"P…","screen":"B-2","detail":"normal"}
+gt_lookup        {"project_id":"P…","keyword":"M100","device":true}
+gt_check         {"project_id":"P…"}
+gt_task          {"task_id":"T…"}
+```
+
+- gt_project_info 为磁盘文件生成标识，按扩展名提示系列。它不验证文件格式，未保存的编辑器内容不在其中。文件变化后须重新获取标识。
+- gt_screen_list 列出有对象记录的画面，GTW 额外包含识别到的空画面。gt_screen_read 和 gt_lookup 支持 summary、normal、full 及 offset、limit 分页，limit 为 1 至 50。GTW 仅识别部分 GS 属性，GTX 与 GTY 首次读取可能启动隔离导出。精确查地址需 device=true。gt_compare 传 original_id、modified_id，按画面和编号比较导出记录，不代表完整工程等价。
+- gt_check 生成原厂检查和对象表。gt_preview 传 project_id、screen，仅支持 GTX 原厂截图。gt_modify 仅对支持的 GOT2000 GTX 执行明确清单。下例只说明格式，先用 full 核对对象与原值，宽高必须是实际分辨率。颜色批次每项使用 screen、id、field、before、after，规则同 gt_gtx_patch。两种操作不混批。GTW 和 GTY 编辑请用 Standard 或 Full 中对应的 gt_project 系列原有接口。
+
+```json
+{"project_id":"P…","width":800,"height":480,"changes":[{"screen":"B-2","id":10001,"before":[20,30,80,40],"after":[24,30,80,40]}]}
+```
+
+- gt_check、gt_preview 和 gt_modify 默认等待结束，支持 MCP 进度通知。相同版本和输入重复提交时返回进度或已存结果。gt_task 跨连接查询，cancel=true 请求取消正在执行的隔离任务，需再查最终状态。连接中断后可重新提交原参数取回标识。未发布且中断、取消或忙碌时可显式增加 resume=true，从头安全重跑该操作，不从编辑器中间步骤继续。已有输出禁止覆盖。校验失败不能自动重试。原有 Full 工具保留原错误和输出约定。
+- 查看 ok、state、error_code 与 next_tool。done 表示操作完成，仍需查看 errors、warnings、detail。GTW 原厂检查项计数与错误数不同。无论哪种模式均不推断现场安全性。
+- 本机当前用户的 %LOCALAPPDATA%\GTDesigner3-MCP\v07 保存路径、指纹、对象表、回执与输出副本，同一 Windows 用户的客户端共享。对象导出缓存复用一小时，回执和副本持久保留。涉及客户数据，勿随安装包分发。归档输出后再清理，清理后原标识或回执可能失效。
+
+## 旧版完整接口参考
+
+下列说明书对应 0.6.5-rc1 的 37 个原有工具，新版入口和配置以上文为准。
 
 **中文使用说明书**　[阅读 PDF](docs/GT-Designer3-MCP_0.6.5-rc1_Manual_zh-CN.pdf)　[下载可编辑的 Word 版](docs/GT-Designer3-MCP_0.6.5-rc1_Manual_zh-CN.docx)
 
 首次使用可从第 3 页的 GOT1000 离线查址练习开始。第 5 页用 GOT3000 样例演示复制、移动和修改点动位，第 10 至 11 页提供全部工具速查表。本次 GOT1000 样例复制控件后，原厂编辑器未正常关闭临时副本，服务未发布修改件，详见第 9 页。
 
-本机 `gt_designer3` 通过 stdio 启动 `server.py`，当前提供 37 个工具。已运行的客户端需重新连接，再调用 `gt_status` 核对 `version` 为 `0.6.5-rc1`。编辑器版本列在 `installed` 中。
+编辑器版本列在 gt_status 返回的 installed 中。
 
 ## 本版职责和迁移
 

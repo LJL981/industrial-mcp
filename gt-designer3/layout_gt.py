@@ -697,6 +697,8 @@ def data_check(path,screen,output=''):
             w=open_private(temp,screen)
             try:
                 if w.series==1000:
+                    from gt_display import read_display
+                    display=read_display(w)
                     summary=classic_check(w)
                     if p.read_bytes()!=data:raise RuntimeError('检查期间源文件发生变化')
                     if output:
@@ -704,7 +706,7 @@ def data_check(path,screen,output=''):
                         with Path(output).open('x',encoding='utf-8-sig',newline='') as f:
                             csv.writer(f).writerows([['检查范围','检查项数','结果','错误','警告'],
                                 [summary['scope'],summary['checked_items'],summary['message'],'未知','未知']])
-                    return dict(summary,startup_screen=w.screen,sha256=digest(data),output=output)
+                    return dict(summary,display=display,startup_screen=w.screen,sha256=digest(data),output=output)
                 report,errors,warnings,columns,details=_check_open(w,folder)
             finally:
                 close_after_check(w)
@@ -828,11 +830,13 @@ def export_objects(path,screen,output,mode='objects'):
             temp.write_bytes(data)
             w=open_private(temp,screen)
             try:
+                from gt_display import read_display
+                display = read_display(w)
                 rows,items=_export_open(w,report,mode,series)
             finally:
                 close_after_check(w)
         if p.read_bytes()!=data:raise RuntimeError('导出时源工程发生变化')
         with dest.open('xb') as f:f.write(report.read_bytes())
-        return dict(output=str(dest),startup_screen=w.screen,source_sha256=digest(data),mode=mode,
+        return dict(output=str(dest),startup_screen=w.screen,source_sha256=digest(data),mode=mode,display=display,
                     objects=len(items) if mode=='objects' else None,columns=len(rows[4]),
                     screens=len(set(i['screen'] for i in items)),categories=rows[1][0])

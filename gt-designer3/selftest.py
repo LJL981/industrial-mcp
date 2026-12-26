@@ -1,0 +1,99 @@
+"""Run a local stdio handshake and an offline GOT1000 address lookup. No editor writes."""
+import asyncio
+import json
+from pathlib import Path
+import sys
+from tempfile import TemporaryDirectory
+from mcp import ClientSession, StdioServerParameters
+from mcp.client.stdio import stdio_client
+
+ROOT = Path(__file__).resolve().parent
+
+
+def require(ok, message):
+    if not ok:
+        raise RuntimeError(message)
+
+
+async def verify():
+    cfg = StdioServerParameters(command=sys.executable, args=["-B","-X","utf8",str(ROOT/"server.py")])
+    with TemporaryDirectory(prefix="gt_mcp_smoke_") as tmp:
+        async with stdio_client(cfg) as (r,w), ClientSession(r,w) as c:
+            await c.initialize()
+            async def call(name,**kw):
+                result = await c.call_tool(name, kw)
+                require(not result.isError, name + " failed: " + str(result.content)[:250])
+                return result.structuredContent or json.loads(result.content[0].text)
+            st=await call("gt_status")
+            names={t.name for t in (await c.list_tools()).tools}
+            require(st.get("version")=="0.8.3", "Unexpected MCP version")
+            require(len(names)==52 and {"gt_gtx_patch","gt_project_export","gt_xref"} <= names, "Tool mismatch")
+            demo=Path(tmp)/"demo.GTW"
+            csv=Path(tmp)/"objects.csv"
+            await call("gt_project_sample",output=str(demo))
+            table=await call("gt_project_export",path=str(demo),output=str(csv),mode="objects")
+            require(table["execution"]=="offline" and table["screens"]==2,"GTW export failed")
+            hits=await call("gt_xref",path=str(csv),screen="B-2",device="M100")
+            require(hits["total"]==1 and hits["items"][0]["label"]=="MCP_TEST_100","GTW lookup failed")
+            print(json.dumps(dict(version=st["version"],tools=len(names),execution=table["execution"],
+                                  screen="B-2",M100=hits["total"],label=hits["items"][0]["label"],
+                                  installed=st.get("installed",{}),status_error=bool(st.get("error"))),
+                             ensure_ascii=False))
+            if st.get("error"):
+                print("Warning: native editor window status unavailable. Check Windows PowerShell.")
+
+
+async def profiles():
+    import os
+    with TemporaryDirectory(prefix="gt_profiles_") as folder:
+        for mode,count in [("lite",10),("standard",26),("full",52)]:
+            cfg=StdioServerParameters(command=sys.executable, args=["-B","-X","utf8",str(ROOT/"server.py"),"--profile",mode],
+                env={**os.environ, "LOCALAPPDATA":folder, "GT_MCP_DIAGNOSTICS":"1"})
+            async with stdio_client(cfg) as (r,w), ClientSession(r,w) as c:
+                init=await c.initialize()
+                tools=(await c.list_tools()).tools
+                require(len(tools)==count and "gt_project_info" in init.instructions,mode)
+                async def query(name, **kw):
+                    result=await c.call_tool(name,kw)
+                    require(not result.isError, str(result.content)[:300])
+                    return result.structuredContent or json.loads(result.content[0].text)
+                st=await query("gt_status")
+                require(st["profile"]==mode and st["tools"]==count,mode)
+                project=await query("gt_project_info",path=str(ROOT/"samples/Sample1000.GTW"))
+                pid=project["project_id"]
+                summary=await query("gt_check",project_id=pid,mode="summary")
+                require(summary["resolution"]==[640,480] and summary["recognized_screens"]==2,str(summary))
+                if mode!="lite":
+                    addresses=await query("gt_address_summary",source=pid)
+                    require(addresses["total"]==1,str(addresses))
+                    timing=await query("gt_status",timings=True)
+                    require(timing["timings"]["gt_address_summary"]["calls"]==1,"missing statistics")
+                listing=await query("gt_screen_list",project_id=pid)
+                require(listing["total"]==2,str(listing))
+                hit=await query("gt_lookup",project_id=pid,keyword="M100",device=True)
+                require(hit["total"]==1 and hit["items"][0]["screen"]=="B-2",str(hit))
+                miss=await query("gt_lookup",project_id=pid,keyword="M10",device=True)
+                require(miss["total"]==0,str(miss))
+                empty=await query("gt_screen_read",project_id=pid,screen="B-999")
+                require(not empty["ok"] and empty["next_tool"]=="gt_screen_list",str(empty))
+                unchanged=await query("gt_compare",original_id=pid,modified_id=pid)
+                require(unchanged["total"]==0,str(unchanged))
+                denied=await query("gt_preview",project_id=pid,screen="B-1")
+                require(denied["error_code"]=="UNSUPPORTED", str(denied))
+                sample=await query("gt_project_info",path=str(ROOT/"samples/Sample3000.GTY"))
+                require(sample["series"]==3000, "GTY extension")
+                invalid=await c.call_tool("gt_lookup", {"project_id":pid,"keyword":"SECRET","unlisted":True})
+                require(invalid.isError,"unexpected argument accepted")
+                if mode=="lite":
+                    blocked=await c.call_tool("gt_open_copy",{})
+                    require(blocked.isError, "hidden tool callable")
+                log = Path(folder)/"GTDesigner3-MCP"/"diagnostics"
+                lines = [line for file in log.glob("*.jsonl") for line in file.read_text("utf8").splitlines()]
+                codes = {json.loads(line)["code"] for line in lines if json.loads(line)["profile"]==mode}
+                require({"INVALID_ARGUMENTS","NO_OBJECTS","UNSUPPORTED","OK"} <= codes and "SECRET" not in str(lines),str(codes))
+                print(mode, count, "schema bytes",len(json.dumps([t.model_dump(mode="json",exclude_none=True) for t in tools],ensure_ascii=False).encode()))
+
+
+if __name__=="__main__":
+    asyncio.run(asyncio.wait_for(verify(),timeout=75))
+    asyncio.run(asyncio.wait_for(profiles(),timeout=90))
