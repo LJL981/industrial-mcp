@@ -3,7 +3,7 @@
 **Industrial Automation MCP Collection for Windows — PLC, HMI & Electrical Design**  
 **工业自动化 MCP 合集 · PLC 编程、触摸屏工程与电气设计**
 
-> **13 项服务 · Codex 与 WorkBuddy 配置模板 · 三菱离线测试样例 · SHA-256 文件校验**
+> **14 项服务 · Codex 与 WorkBuddy 配置模板 · 三菱离线测试样例 · SHA-256 文件校验**
 
 ![Platform](https://img.shields.io/badge/Platform-Windows-0078D6)
 [![Codex](https://img.shields.io/badge/Codex-TOML-181717)](codex.example.toml)
@@ -33,10 +33,11 @@
 
 ## 服务清单 / Services
 
-### PLC 编程与工程分析（8 项）
+### PLC 编程与工程分析（9 项）
 
 | 服务 | 备份时的客户端状态 | 文件与恢复说明 |
 |---|---|---|
+| 基恩士 KV STUDIO Ver.12G | 源码快照，未加入配置模板 | [V0.9.3 Preview](keyence-kvstudio-mcp/) · [中文说明](keyence-kvstudio-mcp/使用说明.md) · [验证记录](keyence-kvstudio-mcp/VERIFICATION.md)。20 个工具，支持离线分析和隔离副本核对，默认禁用原厂写入。 |
 | GX Works Agent | Codex 开 | [增强脚本](gxworks/enhance.py) 配合下方 0.6.1 发行包 |
 | GX Works3 Bridge | WorkBuddy 关 | [.NET 桥接源码](gxworks3-bridge/) |
 | iFA Evolution | Codex 开，WorkBuddy 关 | [PowerShell 脚本](ifa/) |

@@ -1,0 +1,18 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <UseWPF>true</UseWPF>
+    <UseWindowsForms>true</UseWindowsForms>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Version>0.9.3-preview</Version>
+    <RootNamespace>KeyenceKv</RootNamespace>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+  </PropertyGroup>
+  <ItemGroup>
+    <EmbeddedResource Include="ReadOutput.ps1" LogicalName="output.ps1" />
+    <EmbeddedResource Include="IEC61131_10_Ed1_0.xsd" LogicalName="iec.xsd" />
+    <None Include="../LICENSE.upstream" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+</Project>

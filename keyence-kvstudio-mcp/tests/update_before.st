@@ -1,0 +1,12 @@
+FUNCTION_BLOCK KvAuditLocal
+VAR
+Flag : BOOL;
+END_VAR
+Flag := NOT Flag;
+END_FUNCTION_BLOCK
+PROGRAM KvAuditProgram
+VAR
+Ready : BOOL;
+END_VAR
+Ready := TRUE;
+END_PROGRAM
