@@ -180,7 +180,7 @@ def protected(w, groups):
     for page, rows in groups.items():
         if any(i["kind"] == "JPEG" for i in rows):
             b = grab(w, page)
-            _, js = parse(page, b, len(rows))
+            _, js = parse(page, b, len(rows), image_only=True)
             proof[page] = jpeg_proof(b, js, rows)
             esc(w)
     return proof
@@ -215,7 +215,7 @@ def baseline(w, source, dest, timer, checkpoint):
     # The source SHA was verified against the receipt. Read the exact bytes
     # used for the hash once so a concurrent edit cannot change the input.
     key = checkpoint.get("report_key")
-    if key and checkpoint.get("cold_reopen"):
+    if key and checkpoint.get("cold_reopen") and not checkpoint.get("after",{}).get("warnings"):
         folder = source.parent / "after"
         try:
             table = (folder / "objects.csv").read_bytes()
@@ -240,7 +240,7 @@ def baseline(w, source, dest, timer, checkpoint):
     return items, counts, check, False
 
 
-def apply(source, output, expected, changes, previews):
+def apply(source, output, expected, changes, previews, allow_existing=False):
     with private_project(source, output, expected) as (p, tmp, dest, sha, timer):
         checkpoint = load_checkpoint(p, sha)
         with session(tmp, "") as w:
@@ -249,7 +249,9 @@ def apply(source, output, expected, changes, previews):
             startup = w.screen
             timer.mark("open")
             data, check, first, cache_hit = baseline(w, p, dest / "before", timer, checkpoint)
-            require(check["errors"] == check["warnings"] == 0, "原厂检查存在错误或警告")
+            from gt_checks import warning_gate
+            selected = {c.screen for c in changes}
+            warning_gate(first, check, selected, allow_existing)
             if first.name != "check.csv":
                 write(dest / "before/check.csv", first.read_bytes())
             groups = grouped(data)
@@ -279,7 +281,11 @@ def apply(source, output, expected, changes, previews):
             require(protected(w, groups) == pictures, "原始 JPEG 或图像位置发生变化")
             after, result, csv, last = reports(w, dest / "after", timer, "after")
             write(dest / "after/check.csv", last.read_bytes())
-            verified = verify(data, after, pages, targets, (first, last))
+            warning_gate(last, result, selected, allow_existing)
+            checks = check_diff(first,last)
+            require(not checks["added"] and not checks["removed"], "配色前后检查项变化")
+            verified = verify(data, after, pages, targets)
+            verified["checks"] = checks
             for page, edits in plan.items():
                 check_group(page, grab(w, page), len(groups[page]), edits)
                 esc(w)

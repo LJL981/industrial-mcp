@@ -8,6 +8,8 @@ from uuid import uuid4
 CODES = frozenset("""BUSY TIMEOUT INVALID_INPUT OPERATION_FAILED UNKNOWN_PROJECT STALE_PROJECT
 UNKNOWN_TASK OUTPUT_CHANGED OUTPUT_EXISTS INTERRUPTED CANCELLED NO_OBJECTS UNSUPPORTED
 UNSUPPORTED_SHAPE UNKNOWN_TOOL INVALID_ARGUMENTS TOOL_ERROR OK REPLAY RUNNING""".split())
+PATCH_STAGES = frozenset("""preflight worker open baseline edit save cold_reopen display_check
+after_reports field_check state_check visual_check write_copy receipt publish""".split())
 STATS = {}
 SESSION = uuid4().hex[:12]
 
@@ -28,7 +30,7 @@ def outcome(response):
     return "OK"
 
 
-def record(profile, registered, code, start):
+def record(profile, registered, code, start, response=None):
     ms = round((time.perf_counter()-start)*1000)
     name = registered or "unknown"
     stat = STATS.setdefault(name, dict(calls=0,total_ms=0,max_ms=0,failures=0))
@@ -47,6 +49,13 @@ def record(profile, registered, code, start):
         event = dict(time=int(time.time()), profile=profile, tool=registered or "unknown",
                      code=code if code in CODES else "TOOL_ERROR",
                      ms=ms)
+        data = response[1] if isinstance(response, tuple) and len(response)==2 else response
+        if isinstance(data, dict) and registered in ("gt_modify","gt_gtx_patch"):
+            import re
+            if re.fullmatch("[0-9a-f]{32}", str(data.get("call_id"))):
+                event["call_id"] = data["call_id"]
+            if data.get("stage") in PATCH_STAGES:
+                event["stage"] = data["stage"]
         with file.open("a", encoding="utf8") as f:
             f.write(json.dumps(event)+"\n")
     except (OSError, KeyError, TypeError):

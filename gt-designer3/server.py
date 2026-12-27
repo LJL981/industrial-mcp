@@ -32,6 +32,7 @@ class EngineeringMCP(FastMCP):
     async def call_tool(self, name, arguments):
         start = time.perf_counter()
         tool = self._tool_manager.get_tool(name)
+        result = None
         code = "CANCELLED"
         try:
             if tool is None:
@@ -53,7 +54,7 @@ class EngineeringMCP(FastMCP):
             code = diagnostics.outcome(result)
             return result
         finally:
-            diagnostics.record(self.profile, tool.name if tool else None, code, start)
+            diagnostics.record(self.profile, tool.name if tool else None, code, start, result)
 
 
 app = EngineeringMCP("GT Designer3", instructions=(
@@ -69,10 +70,11 @@ extensions = ".gt3 .gte .gtw .gt32 .gtx .gtxs .gty .gtyp .gtys".split()
 MB = 1024**2
 
 
-def page(rows, offset, limit):
-    if offset < 0 or not 1 <= limit <= 300:
-        raise ValueError("offset >= 0, 1 <= limit <= 300")
-    return dict(total=len(rows), offset=offset, items=rows[offset:offset+limit])
+def page(rows, offset, limit, maximum=300):
+    if offset < 0 or not 1 <= limit <= maximum:
+        raise ValueError(f"offset >= 0, 1 <= limit <= {maximum}")
+    return dict(total=len(rows), offset=offset, items=rows[offset:offset+limit],
+                next_offset=offset+limit if offset+limit<len(rows) else None)
 
 
 @app.tool(annotations=read)
@@ -491,7 +493,13 @@ def editor_tool(annotations):
     def register(fn):
         @wraps(fn)
         async def isolated(**kwargs):
-            if fn.__name__ in ('gt_gtx_batch_layout','gt_gtx_patch','gt_design_preview'):
+            if fn.__name__ == "gt_gtx_patch":
+                from gt_context import error
+                try:
+                    return await gt_background.execute(fn.__name__,kwargs,progress=app.get_context().report_progress)
+                except Exception as exc:
+                    return dict(error(exc), state="failed")
+            if fn.__name__ in ('gt_gtx_batch_layout','gt_design_preview'):
                 return await gt_background.execute(fn.__name__,kwargs,progress=app.get_context().report_progress)
             return await gt_background.execute(fn.__name__,kwargs)
         _handlers[fn.__name__] = fn
@@ -509,7 +517,7 @@ def gt_gtx_comments(path: str='',pid: int=0,group: int=0,keyword: str='',offset:
     rows=list(native_gt.comment_rows(snap))
     match=[row for row in rows if (not group or row['group']==group)
            and (not keyword or any(keyword.casefold() in str(v).casefold() for v in row.values()))]
-    return dict(page(match,offset,limit),path=path,sha256=sha,
+    return dict(page(match,offset,limit,1000),path=path,sha256=sha,
                 counts=dict(Counter(str(r['group']) for r in rows)),label_groups=snap['labels'],label_result=snap['labelCode'])
 
 
@@ -528,7 +536,7 @@ def gt_gtx_compare(original: str,modified: str,offset: int=0,limit: int=30) -> d
     old,a=collect(original)
     new,b=collect(modified)
     diff=[dict(group=k[0],number=k[1],before=a.get(k),after=b.get(k)) for k in sorted(a.keys()|b.keys()) if a.get(k)!=b.get(k)]
-    return dict(page(diff,offset,limit),original_sha256=old,modified_sha256=new,scope='仅注释文本与注释颜色')
+    return dict(page(diff,offset,limit,1000),original_sha256=old,modified_sha256=new,scope='仅注释文本与注释颜色')
 
 
 @editor_tool(annotations=create)
@@ -637,7 +645,7 @@ def gt_id_review(export: str, after: str, offset: int=0, limit: int=40) -> dict[
 def gt_gtx_batch_layout(path: str, output: str, expected_sha256: str,
                         changes: list[Placement], width: int=Field(ge=1,le=8192),
                         height: int=Field(ge=1,le=8192), pid: int=0) -> dict[str,object]:
-    """GOT2000 1.410 在隔离副本按基本画面和原对象编号调整位置尺寸。传入源文件 SHA-256、实际分辨率和 1 至 160 条 screen、id、before、after。矩形为 [x,y,宽,高]。不改配色。使用原厂前后检查和冷重开核对，失败不发布。"""
+    """GOT2000 1.410 在隔离副本按基本画面或单个 W 窗口和原对象编号调整位置尺寸。窗口须传窗口自身宽高。传入源文件 SHA-256、实际分辨率和 1 至 160 条 screen、id、before、after。矩形为 [x,y,宽,高]。不改配色。使用原厂前后检查和冷重开核对，失败不发布。"""
     from gt_batch import apply_layout
     return apply_layout(active_gt.resolve(path,pid),output,changes,width,height,expected_sha256)
 
@@ -660,15 +668,15 @@ def gt_design_verify(original: str, modified: str, screens: list[str] | None=Non
 @editor_tool(annotations=create)
 def gt_gtx_patch(path: str, output: str, expected_sha256: str=Field(pattern=r"^[0-9a-fA-F]{64}$"),
                  changes: list[PropertyChange | PaletteChange]=Field(min_length=1,max_length=160),
-                 previews: bool=False,pid: int=0) -> dict[str,object]:
-    """GOT2000 1.410。按明确的 screen、id、field、before（对象表原值）、after（六位 RGB）修改副本。另支持单个 A1 SW_02 位开关，field=OFF图形库配色，before、after 为蓝色或红色，ON 必须为蓝色。RGB 仅支持简单注释文本颜色、双状态 Rect_12 开关 OFF 图形颜色。1 至 160 项，每个编号仅一次。按 RGB565 精度回读，保留 JPEG。新目录含 project.GTX、receipt.json、原厂前后检查及可选截图。"""
+                 previews: bool=False,pid: int=0,allow_existing: bool=False) -> dict[str,object]:
+    """GOT2000 1.410。按明确的 screen、id、field、before（对象表原值）、after（六位 RGB）修改副本。另支持单个 A1 SW_02 位开关，field=OFF图形库配色，before、after 为蓝色或红色，ON 必须为蓝色。RGB 仅支持简单注释文本颜色、双状态 Rect_12 开关 OFF 图形颜色。1 至 160 项，每个编号仅一次。allow_existing=true 只接受其他画面前后完全一致的 GT_W00001/2 警告。后台失败检查 ok=false、call_id、stage、error_code，勿自动改用其他写入入口。按 RGB565 精度回读，保留 JPEG。新目录含 project.GTX、receipt.json、原厂前后检查及可选截图。"""
     if any(isinstance(c, PaletteChange) for c in changes):
         if len(changes)!=1:
             raise ValueError("图形库配色每次限一个对象，不可混批")
         import gt_palette
-        return gt_palette.apply(active_gt.resolve(path,pid),output,expected_sha256,changes[0])
+        return gt_palette.apply(active_gt.resolve(path,pid),output,expected_sha256,changes[0],allow_existing)
     from gt_patch import apply
-    return apply(active_gt.resolve(path,pid),output,expected_sha256,changes,previews)
+    return apply(active_gt.resolve(path,pid),output,expected_sha256,changes,previews,allow_existing)
 
 
 @editor_tool(annotations=create)

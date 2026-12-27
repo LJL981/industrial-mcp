@@ -1,5 +1,9 @@
 """Restricted native A1 SW_02 palette transitions, one control per isolated copy."""
 import struct
+import json
+import os
+import time
+from pathlib import Path
 from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -111,23 +115,59 @@ def visual(first,last,box,size,color):
         return list(region)
 
 
-def apply(source,output,expected,c):
-    from gt_patch import private_project,session,reports,grouped,capture,grab,paste,esc,protected,open_page,write,save_json
+class Phases:
+    def __init__(self):
+        self.ms = {}
+        self.current = None
+
+    def mark(self, stage):
+        now = time.monotonic()
+        if self.current:
+            self.ms[self.current] = round((now-self.start)*1000)
+        self.current, self.start = stage, now
+        journal = os.environ.get("GT_MCP_JOURNAL")
+        if journal:
+            path = Path(journal).with_name("phase.json")
+            temp = path.with_suffix(".tmp")
+            try:
+                temp.write_text(json.dumps(dict(stage=stage, phase_ms=self.ms)), encoding="utf8")
+                temp.replace(path)
+            except OSError:
+                pass
+
+
+def ready_display(w):
     from gt_display import read_display
+    for delay in (0, .08, .16, .32, .48):
+        if delay:
+            time.sleep(delay)
+        display = read_display(w)
+        if display:
+            return display
+    raise TimeoutError("原厂状态栏未就绪，停止配色修改")
+
+
+def apply(source,output,expected,c,allow_existing=False):
+    from gt_patch import private_project,session,reports,grouped,capture,grab,paste,esc,protected,open_page,write,save_json
+    phases = Phases()
+    phases.mark("open")
     with private_project(source,output,expected) as (p,tmp,dest,sha,timer):
         with session(tmp,"") as w:
-            display = read_display(w)
+            display = ready_display(w)
             size = display.get("logical_resolution")
             require(size,"无原厂逻辑分辨率，停止配色修改")
             home = w.screen
+            phases.mark("baseline")
             rows,initial,_,check = reports(w,dest/"before",timer,"before")
-            require(initial["errors"]==initial["warnings"]==0,"原厂检查存在错误或警告")
+            from gt_checks import warning_gate
+            warning_gate(check,initial,{c.screen},allow_existing)
             box,small = preflight(rows,c)
             require(box[0]+box[2]<=size[0] and box[1]+box[3]<=size[1],"按钮超出画布")
             groups = grouped(rows)
             images = protected(w,groups)
             count = len(groups[c.screen])
             capture(w,[c.screen],dest/"original")
+            phases.mark("edit")
             buf,old = replace(grab(w,c.screen,True),count,c,box)
             paste(w,buf)
             esc(w)
@@ -136,25 +176,36 @@ def apply(source,output,expected,c):
             w.resize(small,box,100)
             esc(w)
             open_page(w,home)
+            phases.mark("save")
             w.save()
         saved = tmp.read_bytes()
         require(digest(saved)!=sha,"副本未保存")
+        phases.mark("cold_reopen")
         with session(tmp,home) as w:
-            require(read_display(w)==display and protected(w,groups)==images,"显示参数或 JPEG 发生变化")
+            phases.mark("display_check")
+            require(ready_display(w)==display and protected(w,groups)==images,"显示参数或 JPEG 发生变化")
+            phases.mark("after_reports")
             after,result,_,last = reports(w,dest/"after",timer,"after")
+            phases.mark("field_check")
             verified = verify_fields(rows,after,c)
             diff = check_diff(check,last)
-            require(not diff["before"] and not diff["after"],"原厂检查失败")
+            warning_gate(last,result,{c.screen},allow_existing)
+            require(not diff["added"] and not diff["removed"],"配色前后检查项变化")
+            verified["checks"] = diff
+            phases.mark("state_check")
             _,new = scan(grab(w,c.screen),count,c,c.after,box)
             esc(w)
             require(old["on"]==new["on"] and old["off"]!=new["off"],"状态图形校验失败")
+            phases.mark("visual_check")
             capture(w,[c.screen],dest/"preview")
             name = c.screen+".png"
             verified["changed_pixels_bbox"] = visual(dest/"original"/name,dest/"preview"/name,box,size,c.after)
+        phases.mark("write_copy")
         require(tmp.read_bytes()==saved,"核验期间副本变化")
         write(dest/"project.GTX",saved)
+        phases.mark("receipt")
         data = dict(project="project.GTX",source_sha256=sha,sha256=digest(saved),cold_reopen=True,
                     before=initial,after=result,display=display,verified=verified,modified=[c.screen],
-                    on_unchanged=True,requested=c.model_dump(),**timer.report())
+                    phase_ms=phases.ms,on_unchanged=True,requested=c.model_dump(),**timer.report())
         save_json(dest/"receipt.json",data)
     return dict(output=str(dest),**data)

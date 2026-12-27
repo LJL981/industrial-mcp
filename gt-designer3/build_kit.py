@@ -6,12 +6,12 @@ import sys
 
 ROOT = Path(__file__).resolve().parent
 BASE = "GT-Designer3-MCP_0.6.5-rc1_Windows-x64"
-VERSION = "0.8.3"
+VERSION = "0.9.0"
 TARGET = f"GT-Designer3-MCP_{VERSION}_Windows-x64"
 BASE_SHA = "215c01a5156a3115315361f7e0f0c59b424185074e5d09e6a5f4044e7d4ac9a9"
 EXTRA = """gt_compact.py gt_context.py gt_profiles.py configure_gt.py Configure.ps1
 test_profiles.py build_kit.py V0.7-PLAN.md V0.8-PLAN.md gt_diagnostics.py
-test_stability.py Upgrade.ps1 Uninstall.ps1 BLIND-TEST.md gt_analysis.py test_analysis.py V0.8.1-PLAN.md gt_display.py gt_palette.py test_v083.py V0.8.3-PLAN.md""".split()
+test_stability.py Upgrade.ps1 Uninstall.ps1 BLIND-TEST.md gt_analysis.py test_analysis.py V0.8.1-PLAN.md gt_display.py gt_palette.py test_v083.py V0.8.3-PLAN.md test_v084.py V0.8.4-PLAN.md test_v090.py V0.9.0-PLAN.md MANUAL-0.9.0.md""".split()
 
 
 def build(base, out):

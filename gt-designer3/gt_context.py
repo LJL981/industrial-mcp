@@ -46,6 +46,17 @@ class Problem(ValueError):
 
 
 def error(exc):
+    data = _error(exc)
+    trace = getattr(exc, "patch_trace", None)
+    if trace:
+        data.update(trace)
+        if not data.get("retryable"):
+            data["hint"] = ("检查输出目录与源文件版本，勿覆盖或自动重试" if trace["stage"] == "publish"
+                            else "保留调用编号与失败阶段，核对工程和参数，勿切换前台或重复写入")
+    return data
+
+
+def _error(exc):
     if isinstance(exc, Problem):
         return exc.data
     if "仅支持双状态 Rect_12" in str(exc) or "仅支持简单注释文字色" in str(exc):
@@ -191,7 +202,7 @@ class Store:
     async def run(self, pid, tool, params, resume=False, report=None):
         data = self.get(pid)
         # Keep the 0.7.4 write identity across upgrades and rollbacks.
-        namespace = "0.7.4" if tool in ("gt_gtx_patch", "gt_gtx_batch_layout") else gt_background.VERSION
+        namespace = "0.7.4" if tool in ("gt_gtx_patch", "gt_gtx_batch_layout","gt_gtx_edit") else gt_background.VERSION
         tid = key("T", namespace, pid, tool, params)
         folder = self.root / tid
         folder.mkdir(exist_ok=True)
@@ -202,8 +213,8 @@ class Store:
                 msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK, 1)
             except OSError:
                 return dict(ok=True, state="running", task_id=tid, next_tool="gt_task", next_args={"task_id":tid})
-            layout = tool == "gt_gtx_batch_layout"
-            dest = folder / ("copy.GTX" if layout else "result")
+            single_file = tool in ("gt_gtx_batch_layout","gt_gtx_edit")
+            dest = folder / ("copy.GTX" if single_file else "result")
             if receipt.exists():
                 old = read(receipt)
                 if old["state"] == "done":
@@ -217,7 +228,7 @@ class Store:
             if dest.exists():
                 raise Problem("OUTPUT_EXISTS", "输出已存在，禁止覆盖")
             attempt = uuid4().hex
-            state = dict(attempt=attempt, task_id=tid, project_id=pid, operation=tool, output=str(dest), state="running", ok=True)
+            state = dict(started_unix_ms=time.time_ns()//1000000, attempt=attempt, task_id=tid, project_id=pid, operation=tool, output=str(dest), state="running", ok=True)
             save(receipt, state)
 
             async def progress(progress, total=None, message=None):
@@ -233,18 +244,27 @@ class Store:
                     args["expected_sha256"] = data["sha256"]
                 flag = folder / ("cancel-" + attempt)
                 result = await gt_background.execute(tool, args, progress=progress, cancelled=flag.exists)
+                for key_name in ("call_id","phase_ms","elapsed_seconds"):
+                    if key_name in result:
+                        state[key_name] = result[key_name]
+                if tool == "gt_gtx_edit":
+                    state.update(shared=True,edited=len(result["changes"]),
+                                 scope="共享注释表冷重开验证，未运行原厂画面检查")
+                if tool == "gt_design_preview":
+                    state["screens"] = result.get("screens",[])
+                    state["images"] = [str(dest/"preview"/(s+".png")) for s in state["screens"]]
                 if result["source_sha256"] != data["sha256"]:
                     raise ValueError("操作期间源文件版本变化")
                 self.get(pid)
                 if tool == "gt_project_audit" and result.get("export") and not result.get("object_cache_seeded"):
                     with suppress(OSError, Problem):
                         self.seed_cache(pid, result["export"], result.get("display"))
-                if tool in ("gt_gtx_patch", "gt_gtx_batch_layout"):
-                    copy = dest if layout else dest / "project.GTX"
+                if tool in ("gt_gtx_patch", "gt_gtx_batch_layout","gt_gtx_edit"):
+                    copy = dest if single_file else dest / "project.GTX"
                     if not result["cold_reopen"] or digest(copy) != result["sha256"]:
                         raise ValueError("副本核验失败")
                     state.update(output_project_id=self.info(copy)["project_id"], cold_reopen=True)
-                artifacts = [dest] if layout else [p for p in dest.rglob("*") if p.is_file()]
+                artifacts = [dest] if single_file else [p for p in dest.rglob("*") if p.is_file()]
                 if not artifacts:
                     raise ValueError("输出为空")
                 save(folder / "detail.json", result)
@@ -262,13 +282,14 @@ class Store:
                 if "after" in result and isinstance(result["after"], dict):
                     state.update({k:result["after"][k] for k in ("errors","warnings") if k in result["after"]})
             except InterruptedError as exc:
-                state.update(ok=False, state="cancelled", message=str(exc), error_code="CANCELLED")
+                state.update(ok=False, state="cancelled", message=str(exc), error_code="CANCELLED", **getattr(exc,"patch_trace",{}))
             except Exception as exc:
                 state.update(error(exc), state="failed")
             except BaseException:
                 state.update(ok=False, state="interrupted", message="任务中断，先核对输出")
                 raise
             finally:
+                state["finished_unix_ms"] = time.time_ns()//1000000
                 save(receipt, state)
             return state
 

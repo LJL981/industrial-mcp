@@ -9,10 +9,46 @@ from gt_patch_native import PropertyChange, prepare
 INPUTS = {"开关", "扩展功能开关", "位开关", "字开关", "数值输入", "字符串输入", "画面切换开关"}
 
 
+def text_metrics(rows, screen, font, size, offset, limit):
+    """Measure literal exported labels with a specified local reference font."""
+    from PIL import ImageFont
+    from pathlib import Path
+    import win32api
+    require(font in ("msyh.ttc","simsun.ttc","simhei.ttf") and 1<=size<=256,
+            "请指定参考字体文件及 1 至 256 的像素字号")
+    face = ImageFont.truetype(str(Path(win32api.GetWindowsDirectory())/"Fonts"/font),size)
+    items = []
+    for r in rows:
+        if screen and r["screen"] != screen.upper():
+            continue
+        main = r["fields"]
+        for n,f in enumerate([main]+main.get("子记录",[])):
+            text = f.get("文本(中)")
+            if not text:
+                continue
+            box = rect(main)
+            require(len(text)<=8192, "单条文字过长")
+            bounds = [face.getbbox(line) for line in text.splitlines()]
+            width = max((b[2]-b[0] for b in bounds),default=0)
+            items.append(dict(**identity(r),state_index=n,text=text,reference_width=width,
+                              width=box[2],margin=box[2]-width))
+    return dict(font=font,pixel_size=size,scope="仅中文直接文字，按指定 Windows 字体逐行测量。未计内边距或原厂缩放，不能判定实际截断。",
+                **page(items,offset,limit))
+
+
 def page(items, offset, limit):
-    require(offset >= 0 and 1 <= limit <= 100, "offset >= 0，limit 1 至 100")
+    require(offset >= 0 and 1 <= limit <= 1000, "offset >= 0，limit 1 至 1000")
     return dict(total=len(items), items=items[offset:offset+limit],
                 next_offset=offset+limit if offset+limit < len(items) else None)
+
+
+def collect(rows,offset,limit,auto):
+    result = page(rows,offset,limit)
+    while auto and result["next_offset"] is not None and len(result["items"]) < 1000:
+        batch = page(rows,result["next_offset"],min(limit,1000-len(result["items"])))
+        result["items"].extend(batch["items"])
+        result["next_offset"] = batch["next_offset"]
+    return result
 
 
 def identity(r):
@@ -83,7 +119,10 @@ def navigation(rows, offset=0, limit=20):
                 scope="未匹配表示对象导出未覆盖目标，不能据此认定跳转失效。",**page(edges,offset,limit))
 
 
-def geometry(rows, width, height, mode="input", offset=0, limit=20):
+def geometry(rows, width, height, mode="input", offset=0, limit=20, screen=""):
+    if screen:
+        rows = [r for r in rows if r["screen"]==screen.upper()]
+        require(rows, "指定画面没有可用记录")
     require(1<=width<=8192 and 1<=height<=8192,"请明确提供实际宽高 1 至 8192")
     require(mode in ("input","all","area","outside"),"未知几何选项")
     groups, outside, skipped = defaultdict(list), [], 0
@@ -105,7 +144,7 @@ def geometry(rows, width, height, mode="input", offset=0, limit=20):
             continue
         groups[r["screen"]].append((x,y,x+w,y+h,item))
     total, pairs, per_screen = 0, [], Counter()
-    require(offset>=0 and 1<=limit<=100,"offset >= 0，limit 1 至 100")
+    require(offset>=0 and 1<=limit<=1000,"offset >= 0，limit 1 至 1000")
     for screen,boxes in groups.items():
         boxes.sort(key=lambda box:box[0])
         for n,(x,y,right,bottom,item) in enumerate(boxes):
@@ -122,7 +161,7 @@ def geometry(rows, width, height, mode="input", offset=0, limit=20):
                 per_screen[screen] += 1
     result = page(outside,offset,limit) if mode=="outside" else dict(
         total=total,items=pairs,next_offset=offset+limit if total>offset+limit else None)
-    return dict(mode=mode, canvas=[width,height],outside=len(outside), skipped=skipped,
+    return dict(mode=mode, screen=screen.upper(), canvas=[width,height],outside=len(outside), skipped=skipped,
                 per_screen=dict(Counter(i["screen"] for i in outside) if mode=="outside" else per_screen),
                 scope="按调用方给定画布和同画面半开矩形计算，未展开窗口占位、隐藏条件或运行时触控。",
                 **result)

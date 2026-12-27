@@ -26,8 +26,13 @@ async def verify():
                 return result.structuredContent or json.loads(result.content[0].text)
             st=await call("gt_status")
             names={t.name for t in (await c.list_tools()).tools}
-            require(st.get("version")=="0.8.3", "Unexpected MCP version")
+            require(st.get("version")=="0.9.0", "Unexpected MCP version")
             require(len(names)==52 and {"gt_gtx_patch","gt_project_export","gt_xref"} <= names, "Tool mismatch")
+            bad = await call("gt_gtx_patch", path=str(Path(tmp)/"missing.GTX"),
+                             output=str(Path(tmp)/"unused"),expected_sha256="0"*64,
+                             changes=[dict(screen="B-1",id=10000,field="OFF图形库配色",before="蓝色",after="红色")])
+            require(bad.get("ok") is False and bad.get("stage")=="preflight" and
+                    len(bad.get("call_id",""))==32 and bad.get("error_code"),"Patch diagnostic missing")
             demo=Path(tmp)/"demo.GTW"
             csv=Path(tmp)/"objects.csv"
             await call("gt_project_sample",output=str(demo))

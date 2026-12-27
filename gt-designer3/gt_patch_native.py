@@ -21,7 +21,7 @@ def col(tone):
     return bytes.fromhex(tone) + bytes(1)
 
 
-def parse(page, b, count):
+def parse(page, b, count, *, image_only=False):
     require(
         0 < count < 256
         and len(b) > 115
@@ -37,10 +37,16 @@ def parse(page, b, count):
     title = b[offset : offset + 4 + 2 * b[offset + 3]]
     require(4 <= len(title) <= 136, "画面名称格式异常")
     starts = []
+    ids = set()
     for found in re.finditer(re.escape(title), b):
         j = found.end()
         if b[j + 8 : j + 22] == MARKER:
-            require(u32(b, j + 22) == 10000 + len(starts), f"{page} 内部编号不连续，未写入")
+            ident = u32(b,j+22)
+            if image_only:
+                require(10000 <= ident < 65536 and ident not in ids, f"{page} 对象组编号异常")
+                ids.add(ident)
+            else:
+                require(ident == 10000 + len(starts), f"{page} 内部编号不连续，未写入")
             starts.append(j)
             if len(starts) == count:
                 break

@@ -23,7 +23,7 @@ def _progress(done, total, message):
 
 class Placement(BaseModel):
     model_config = ConfigDict(extra='forbid')
-    screen: str = Field(pattern=r'^B-[1-9][0-9]{0,4}$')
+    screen: str = Field(pattern=r'^[BW]-[1-9][0-9]{0,4}$')
     id: int = Field(ge=1,le=2147483647,strict=True)
     before: tuple[int,int,int,int]
     after: tuple[int,int,int,int]
@@ -31,8 +31,10 @@ class Placement(BaseModel):
 
 def prepare(items, changes, width, height):
     require(1<=len(changes)<=160,'每批需要 1 至 160 项')
+    if any(c.screen.startswith('W-') for c in changes):
+        require(len({c.screen for c in changes})==1, "窗口修改每批仅限一个窗口，请传窗口实际尺寸")
     catalog = index(items)
-    positions = Counter((i['screen'],rect(i['fields'])) for i in items if i['screen'].startswith('B-'))
+    positions = Counter((i['screen'],rect(i['fields'])) for i in items if i['screen'].startswith(('B-','W-')))
     touched = set()
     todo = defaultdict(dict)
     targets = {}
@@ -170,6 +172,21 @@ def _edit_page(window, page, pending, rows, readers):
     raise ValueError(f'{page} 定位未确认，未处理编号 {[c.id for c in remaining.values()]}')
 
 
+def verify_window(window, page, width, height, work):
+    from gt_display import read_display
+    from gt_patch import capture
+    from PIL import Image
+    home = window.screen
+    panel = read_display(window).get("logical_resolution")
+    require(home.startswith("B-") and panel, "无法核验窗口预览比例")
+    folder = Path(work)/"window_size"
+    capture(window,[home,page],folder)
+    with Image.open(folder/(home+".png")) as ref, Image.open(folder/(page+".png")) as image:
+        require(ref.width*panel[1]==ref.height*panel[0] and
+                all(abs(a*panel[0]-b*ref.width)<panel[0] for a,b in zip(image.size,(width,height))),
+                "窗口声明尺寸与原厂预览比例不符")
+
+
 def apply_layout(source, output, changes, width, height, expected_sha256):
     import pythoncom
     from gt_background import require_private
@@ -194,6 +211,8 @@ def apply_layout(source, output, changes, width, height, expected_sha256):
                 base,old,_,first = reports(window,Path(work)/'before',timer,'before')
                 require(old['errors']==0,'原厂检查存在错误，未修改')
                 todo,targets = prepare(base,changes,width,height)
+                if changes[0].screen.startswith("W-"):
+                    verify_window(window, changes[0].screen, width, height, work)
                 durations,stats = {},{}
                 done = len(changes)-sum(map(len,todo.values()))+1
                 pythoncom.CoInitialize()

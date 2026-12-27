@@ -1,6 +1,7 @@
 """Shared checks for native exports, layouts and controller operations."""
 
 from collections import Counter
+import re
 
 from gtd_export import load_export
 
@@ -14,6 +15,17 @@ def require(ok, why):
 
 def rect(f):
     return tuple(int(f[k]) for k in RECT)
+
+
+def warning_gate(report, counts, pages, allow_existing=False):
+    diff = check_diff(report, report)
+    require(counts["errors"] == 0 and diff["before"] == counts["warnings"], "原厂错误或检查计数不一致")
+    if diff["before"]:
+        require(allow_existing, "原厂检查存在警告，默认阻止配色")
+        for code, level, page, message, _ in load_export(report)[4:-1]:
+            require(level=="警告" and code in ("GT_W00001","GT_W00002")
+                    and re.fullmatch(r"[BW]-[1-9][0-9]*",page) and page not in pages
+                    and message.strip(), "警告涉及目标画面或类别不支持，停止配色")
 
 
 def check_diff(before, after):

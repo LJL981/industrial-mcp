@@ -5,7 +5,8 @@ from functools import wraps
 from typing import Literal
 
 from mcp.types import ToolAnnotations
-from pydantic import Field
+from pydantic import ConfigDict, Field
+from native_gt import CommentEdit
 
 from gt_batch import Placement
 from gt_context import Store, Problem, error
@@ -14,6 +15,10 @@ from gt_palette import PaletteChange
 from gtd_export import records
 
 Detail = Literal["summary", "normal", "full"]
+
+
+class SharedEdit(CommentEdit):
+    model_config = ConfigDict(extra="forbid")
 
 
 def register(app, profile):
@@ -32,9 +37,16 @@ def register(app, profile):
         app.add_tool(guarded, annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=False,
                                                           openWorldHint=False))
 
+    def screens(value):
+        names = [value] if isinstance(value,str) else value
+        names = [s.strip().upper() for s in names]
+        if not 1 <= len(names) <= 64 or len(set(names)) != len(names) or not all(names):
+            raise ValueError("传 1 至 64 个不重复的画面号")
+        return names
+
     def page(rows, offset, limit):
-        if offset < 0 or not 1 <= limit <= 50:
-            raise ValueError("offset 从 0 开始，limit 为 1 至 50")
+        if offset < 0 or not 1 <= limit <= 1000:
+            raise ValueError("offset 从 0 开始，limit 为 1 至 1000")
         end = offset + limit
         return dict(total=len(rows), items=rows[offset:end], next_offset=end if end < len(rows) else None)
 
@@ -70,13 +82,15 @@ def register(app, profile):
         return page([dict(screen=k, objects=counts[k]) for k in sorted(counts)], offset, limit)
 
     @expose
-    async def gt_screen_read(project_id: str, screen: str, detail: Detail=default,
-                             offset: int=0, limit: int=size) -> dict[str, object]:
-        """传画面号如 B-2，分页读取对象。summary 查编号，normal 含坐标，full 含全部导出字段。"""
-        rows = [r for r in records(await store.table(project_id)) if r["screen"] == screen.upper()]
-        if not rows:
+    async def gt_screen_read(project_id: str, screen: str | list[str], detail: Detail=default,
+                             offset: int=0, limit: int=size, auto_page: bool=False) -> dict[str, object]:
+        """传单个画面或最多64个画面号的数组，统一分页，limit 最大1000。auto_page=true 自动合并至1000条。summary 查编号，normal 含坐标，full 含全部导出字段。"""
+        names = screens(screen)
+        rows = [r for r in records(await store.table(project_id)) if r["screen"] in names]
+        missing = set(names) - {r["screen"] for r in rows}
+        if missing:
             raise Problem("NO_OBJECTS", "画面不存在或无可识别对象", "gt_screen_list", project_id=project_id)
-        result = page(rows, offset, limit)
+        result = analysis.collect(rows,offset,limit,auto_page)
         result["items"] = [compact(r, detail) for r in result["items"]]
         return result
 
@@ -95,10 +109,20 @@ def register(app, profile):
         return result
 
     @expose
-    async def gt_compare(original_id: str, modified_id: str, offset: int=0, limit: int=size) -> dict[str, object]:
-        """对比两个同系列工程的导出对象记录，按画面和编号分组。仅覆盖可解析字段。"""
+    async def gt_compare(original_id: str, modified_id: str, offset: int=0, limit: int=size, languages: bool=False) -> dict[str, object]:
+        """对比两个同系列工程的导出对象记录，按画面和编号分组。languages=true 改为仅比较 GTX 共享注释语言列和颜色。"""
         if store.get(original_id)["series"] != store.get(modified_id)["series"]:
             raise ValueError("不能跨系列对比")
+        if languages:
+            import gt_background
+            a,b = store.get(original_id),store.get(modified_id)
+            if a["series"] != 2000:
+                raise Problem("UNSUPPORTED","共享注释仅支持 GTX")
+            result = await gt_background.execute("gt_gtx_compare",
+                dict(original=a["path"],modified=b["path"],offset=offset,limit=limit))
+            if (result["original_sha256"],result["modified_sha256"]) != (a["sha256"],b["sha256"]):
+                raise Problem("STALE_PROJECT","比较期间工程版本变化")
+            return result
         def group(rows):
             grouped = {}
             for r in rows:
@@ -195,9 +219,9 @@ def register(app, profile):
     @expose
     async def gt_geometry_check(source: str, width: int, height: int,
                                 mode: Literal["input","outside","area","all"]="input",
-                                offset: int=0, limit: int=20) -> dict[str, object]:
-        """传 project_id 或对象 CSV 及画布宽高。input 输入交叠，outside 越界，area 排除单像素线，all 只排除 1×1。"""
-        return analysis.geometry((await source_rows(source))[0],width,height,mode,offset,limit)
+                                offset: int=0, limit: int=20, screen: str="") -> dict[str, object]:
+        """传 project_id 或对象 CSV 及画布宽高。可用 screen 限定单一窗口或基本画面。input 输入交叠，outside 越界，area 排除单像素线，all 只排除 1×1。"""
+        return analysis.geometry((await source_rows(source))[0],width,height,mode,offset,limit,screen)
 
     @expose
     async def gt_audit_compare(export: str, check: str, width: int, height: int,
@@ -207,37 +231,64 @@ def register(app, profile):
 
     @expose
     async def gt_check(project_id: str, resume: bool=False,
-                       mode: Literal["native","summary","navigation","addresses","input","outside","capabilities"]="native",
+                       mode: Literal["native","summary","navigation","addresses","input","outside","capabilities","text_metrics","languages","inventory"]="native",
                        width: int=0, height: int=0, screen: str="", object_id: int=0,
-                       offset: int=0, limit: int=20) -> dict[str, object]:
-        """默认原厂检查。summary 概况，navigation 跳转，addresses 地址，input 和 outside 须给宽高，capabilities 改色预检须给画面和编号。"""
+                       offset: int=0, limit: int=20, font: str="", pixel_size: int=0, auto_page: bool=False) -> dict[str, object]:
+        """默认原厂检查。inventory 汇总地址与跳转。auto_page=true 每类最多1000项。languages 读 GTX 共享注释。text_metrics 传 font=msyh.ttc/simsun.ttc/simhei.ttf 和 pixel_size 测中文参考宽度。summary 概况，navigation 跳转，addresses 地址，input 和 outside 须给宽高，capabilities 改色预检须给画面和编号。"""
+        if auto_page:
+            if mode not in ("addresses","navigation","inventory","languages","text_metrics","input","outside"):
+                raise ValueError("此模式无需自动分页")
+            limit = 1000
         if mode=="native":
             return await run(project_id, "gt_project_audit", {}, resume)
         if mode=="summary":
             return await overview(project_id)
+        if mode=="languages":
+            import gt_background
+            info = store.get(project_id)
+            if info["series"] != 2000:
+                raise Problem("UNSUPPORTED","共享注释仅支持 GTX")
+            result = await gt_background.execute("gt_gtx_comments",
+                dict(path=info["path"],offset=offset,limit=limit))
+            if result["sha256"] != info["sha256"]:
+                raise Problem("STALE_PROJECT","读取期间工程版本变化")
+            return result
         rows, info = await source_rows(project_id)
+        if mode=="inventory":
+            return dict(summary=analysis.summary(rows),addresses=analysis.addresses(rows,screen,offset,limit),
+                        navigation=analysis.navigation(rows,offset,limit))
+        if mode=="text_metrics":
+            return analysis.text_metrics(rows,screen,font,pixel_size,offset,limit)
         if mode=="navigation":
             return analysis.navigation(rows,offset,limit)
         if mode=="addresses":
             return analysis.addresses(rows,screen,offset,limit)
         if mode=="capabilities":
             return analysis.capabilities(rows,screen,object_id,info["series"] if info else None)
-        return analysis.geometry(rows,width,height,mode,offset,limit)
+        return analysis.geometry(rows,width,height,mode,offset,limit,screen)
 
     @expose
-    async def gt_preview(project_id: str, screen: str, resume: bool=False) -> dict[str, object]:
-        """仅 GTX。隔离生成指定画面如 B-2 的原厂 PNG，返回目录。"""
+    async def gt_preview(project_id: str, screen: str | list[str], resume: bool=False) -> dict[str, object]:
+        """仅 GTX。单次隔离生成一个或最多64个 B/W 画面号数组的原厂 PNG，返回目录。"""
         if store.get(project_id)["series"] != 2000:
             raise Problem("UNSUPPORTED", "原厂截图仅支持 GTX")
-        return await run(project_id, "gt_design_preview", {"screens":[screen.upper()]}, resume)
+        return await run(project_id, "gt_design_preview", {"screens":screens(screen)}, resume)
 
     @expose
-    async def gt_modify(project_id: str, changes: list[Placement | PropertyChange | PaletteChange]=Field(min_length=1,max_length=160),
-                        width: int=0, height: int=0, resume: bool=False) -> dict[str, object]:
-        """仅 GTX。每项传 screen、id、before、after。矩形用 [x,y,宽,高] 并传实际 width、height。颜色另传 field。A1 SW_02 位开关支持单项 OFF图形库配色，蓝色和红色互换，ON 须为蓝色。不可混批。自动建立副本、检查和冷重开。中断或忙碌后显式传 resume=true。"""
+    async def gt_modify(project_id: str, changes: list[Placement | PropertyChange | PaletteChange | SharedEdit]=Field(min_length=1,max_length=160),
+                        width: int=0, height: int=0, resume: bool=False, allow_existing: bool=False, shared: bool=False) -> dict[str, object]:
+        """仅 GTX。共享注释需 shared=true，单独提交 group、number、field(T1/T2/Color)、old、value，影响全部引用。其他每项传 screen、id、before、after。矩形用 [x,y,宽,高] 并传实际 width、height。颜色另传 field。A1 SW_02 位开关支持单项 OFF图形库配色，蓝色和红色互换，ON 须为蓝色。单个 W 窗口按自身尺寸单独提交。配色 allow_existing=true 仅容许其他画面不变的越界和重叠警告。不可混批。自动建立副本、检查和冷重开。配色失败保留 call_id、stage 和 error_code。仅中断或忙碌后显式传 resume=true。"""
         if store.get(project_id)["series"] != 2000:
             raise Problem("UNSUPPORTED", "组合修改仅支持 GTX，GTW、GTY 请使用 Standard 的 gt_project 系列工具")
         args = dict(changes=[c.model_dump(mode="json") for c in changes])
+        if shared or any(isinstance(c,SharedEdit) for c in changes):
+            if not shared or width or height or allow_existing or not all(isinstance(c,SharedEdit) for c in changes):
+                raise ValueError("共享注释影响所有引用，必须显式 shared=true 并单独提交")
+            return await run(project_id,"gt_gtx_edit",args,resume)
+        if allow_existing:
+            if any(isinstance(c,Placement) for c in changes):
+                raise ValueError("allow_existing 仅用于配色")
+            args["allow_existing"] = True
         if all(isinstance(c, Placement) for c in changes):
             if not (1 <= width <= 8192 and 1 <= height <= 8192):
                 raise ValueError("矩形修改需提供实际 width 和 height，各为 1 至 8192")

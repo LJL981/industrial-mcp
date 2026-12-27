@@ -56,8 +56,8 @@ def only(values):
     return values[0]
 
 
-def readtext(hwnd):
-    b=ctypes.create_unicode_buffer(128)
+def readtext(hwnd, capacity=128):
+    b=ctypes.create_unicode_buffer(capacity)
     n=ctypes.c_size_t()
     if not ctypes.windll.user32.SendMessageTimeoutW(hwnd,wc.WM_GETTEXT,len(b),b,2,2000,ctypes.byref(n)):
         raise RuntimeError('编辑器读取超时')
@@ -336,7 +336,9 @@ def child(h,cls,ident):
 def set_edit(h,value):
     if not gui.IsWindowEnabled(h):raise RuntimeError('字段不可编辑')
     gui.SendMessage(h,wc.WM_SETTEXT,0,str(value))
-    if readtext(h)!=str(value):raise RuntimeError('编辑器回读不符')
+    # WM_GETTEXT counts UTF-16 units. Leave room for a trailing mismatch and NUL.
+    capacity = max(128, len(str(value).encode('utf-16-le'))//2 + 2)
+    if readtext(h,capacity)!=str(value):raise RuntimeError('编辑器回读不符')
 
 
 def fill_screen(pid,n,title):

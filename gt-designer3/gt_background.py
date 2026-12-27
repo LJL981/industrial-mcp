@@ -22,7 +22,7 @@ import win32job as job
 import win32process as proc
 import win32service as ws
 
-VERSION = '0.8.3'
+VERSION = '0.9.0'
 HERE = Path(__file__).resolve()
 TIMEOUT = 180
 JOB_LOCK = r'Local\GTDesigner3_MCP_061'
@@ -208,6 +208,42 @@ def _publish(data, temporary, final):
 
 
 async def execute(tool, params, timeout=None, progress=None, cancelled=None):
+    if tool != "gt_gtx_patch":
+        return await _execute(tool, params, timeout, progress, cancelled, None)
+    trace = dict(call_id=uuid4().hex, stage="preflight")
+    start = time.monotonic()
+    try:
+        result = await _execute(tool, params, timeout, progress, cancelled, trace)
+    except Exception as exc:
+        trace["elapsed_ms"] = round((time.monotonic()-start)*1000)
+        exc.patch_trace = trace
+        raise
+    result.update(call_id=trace["call_id"], ok=True)
+    return result
+
+
+@contextmanager
+def _observe(folder, trace):
+    trace["stage"] = "worker"
+    try:
+        yield
+    except Exception:
+        if trace["stage"] == "worker":
+            try:
+                from gt_diagnostics import PATCH_STAGES
+                data = json.loads((folder/"phase.json").read_text("utf8"))
+                if isinstance(data, dict) and data.get("stage") in PATCH_STAGES:
+                    trace["stage"] = data["stage"]
+                    times = data.get("phase_ms")
+                    if isinstance(times, dict):
+                        trace["phase_ms"] = {k:v for k,v in times.items()
+                                             if k in PATCH_STAGES and type(v) is int and v >= 0}
+            except (OSError, ValueError, TypeError):
+                pass
+        raise
+
+
+async def _execute(tool, params, timeout, progress, cancelled, trace):
     import anyio
     from contextlib import ExitStack
     from pydantic_core import to_jsonable_python
@@ -217,7 +253,7 @@ async def execute(tool, params, timeout=None, progress=None, cancelled=None):
     if timeout is None:
         timeout = TIMEOUT
         if tool=='gt_gtx_batch_layout':
-            timeout += 2*min(len(params.get('changes',[])),160)
+            timeout += 10+2*min(len(params.get('changes',[])),160)
         if tool=='gt_gtx_patch':
             timeout += 6*min(len(params.get("changes",[])),64)
         if tool=='gt_design_preview':
@@ -269,6 +305,8 @@ async def execute(tool, params, timeout=None, progress=None, cancelled=None):
             staging = stack.enter_context(_workspace(dir=final.parent,prefix='.GTstage_'))
             temporary = staging/final.name
             params['output'] = str(temporary)
+        if trace:
+            stack.enter_context(_observe(folder, trace))
         payload = to_jsonable_python(dict(tool=tool,params=params))
         (folder/'in.json').write_text(json.dumps(payload,ensure_ascii=False),encoding='utf8')
         try:
@@ -294,7 +332,11 @@ async def execute(tool, params, timeout=None, progress=None, cancelled=None):
             _repair_recent(folder)
         response = json.loads((folder/'out.json').read_text('utf8'))
         if 'error' in response:
+            if trace and response.get('timeout'):
+                raise TimeoutError(response['error'])
             raise RuntimeError(response['error'])
+        if trace:
+            trace["stage"] = "publish"
         result = response['result']
         await anyio.lowlevel.checkpoint()
         if cancelled and cancelled():
@@ -340,4 +382,4 @@ if __name__=='__main__':
         import traceback
         where = ' / '.join(f.name for f in traceback.extract_tb(exc.__traceback__) if
                            Path(f.filename).name in ('layout_gt.py','gt_batch.py','gt_page_editor.py','gt_patch.py','gt_patch_native.py','gt_fast.py'))
-        (folder/'out.json').write_text(json.dumps({'error':f'{type(exc).__name__}: {exc} {where}'.strip()},ensure_ascii=False),encoding='utf8')
+        (folder/'out.json').write_text(json.dumps({'timeout':isinstance(exc,TimeoutError),'error':f'{type(exc).__name__}: {exc} {where}'.strip()},ensure_ascii=False),encoding='utf8')

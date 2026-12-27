@@ -1,10 +1,22 @@
-# 三菱 GT Designer3 MCP 0.8.3
+# 三菱 GT Designer3 MCP 0.9.0 | Mitsubishi GOT Engineering Tools
 
-Windows x64，CPython 3.12 x64，MCP stdio。使用原厂功能需有匹配的 GT Designer3 安装。工程只读查询与副本编辑共用同一套后台执行核心。参见 [版本计划与验证范围](V0.8.3-PLAN.md)。
+[操作说明](MANUAL-0.9.0.md) · [版本记录](V0.9.0-PLAN.md) · [盲测指南](BLIND-TEST.md)
 
-## 0.8.3 新增能力
+| 新版任务 | 推荐入口 |
+|---|---|
+| 多画面定位、读取与截图 | gt_screen_read 和 gt_preview 的 screen 支持数组 |
+| 汇总、中文参考字宽、共享注释 | gt_check 的 inventory、text_metrics 和 languages |
+| 单窗口几何与布局 | gt_geometry_check 传 screen，gt_modify 单独传一个 W 窗口的清单 |
+| 共享注释批量修改与比较 | gt_modify 显式 shared=true，gt_compare 显式 languages=true |
+| 带历史警告的配色 | 默认拒绝，allow_existing 的适用条件见操作说明 |
 
-使用完整离线包升级，解压到新的可写目录后执行 `.\Upgrade.ps1 -From 'D:\原安装目录'`。按生成的配置切换客户端，重连后用 gt_status 验证 0.8.3。无需给其他智能体提供客户工程或测试脚本。
+Windows x64，CPython 3.12 x64，MCP stdio。使用原厂功能需有匹配的 GT Designer3 安装。工程只读查询与副本编辑共用同一套后台执行核心。参见 [版本计划与验证范围](V0.9.0-PLAN.md)。
+
+## 升级与故障排查
+
+修复 CSV 长路径回读截断。gt_gtx_patch 与 gt_modify 的配色后台任务提供调用编号和阶段计时。即使 MCP 请求正常返回也要检查 ok。失败时保留 call_id、stage 和 error_code，按 hint 处理，避免更换入口重复写入。[上一版适配范围](V0.8.3-PLAN.md)。
+
+使用完整离线包升级，解压到新的可写目录后执行 `.\Upgrade.ps1 -From 'D:\原安装目录'`。按生成的配置切换客户端，重连后用 gt_status 验证 0.9.0。无需给其他智能体提供客户工程或测试脚本。
 
 ### 型号与分辨率
 
@@ -47,7 +59,7 @@ gt_check 原厂检查和 gt_project_audit 的 display 返回可读取的原厂�
 ## 0.8.0 稳定性更新
 
 - 原厂组合检查完成后将对象表写入缓存。服务启动时只清理超过 7 天、索引和内容校验匹配且没有被占用的缓存对。保留所有回执、图片和修改后的工程。项目标识仍使用 v07 存储路径，旧版 GTX 写入回执可复用。
-- 可选诊断默认关闭。在客户端为服务进程设置环境变量 GT_MCP_DIAGNOSTICS=1 并重连。gt_status 中 diagnostics 为 true 表示已启用。日志在 %LOCALAPPDATA%\GTDesigner3-MCP\diagnostics，每个进程独立 JSONL，约 1 MiB 停写。仅记录时间、模式、已注册工具名、固定结果码和耗时，不写参数、路径、原始异常或工程内容。关闭后重连生效。分享前仅选本次 JSONL，切勿发送整个数据目录。
+- 可选诊断默认关闭。在客户端为服务进程设置环境变量 GT_MCP_DIAGNOSTICS=1 并重连。gt_status 中 diagnostics 为 true 表示已启用。日志在 %LOCALAPPDATA%\GTDesigner3-MCP\diagnostics，每个进程独立 JSONL，约 1 MiB 停写。仅记录时间、模式、已注册工具名、固定结果码、耗时以及修改调用的编号和失败阶段，不写参数、路径、原始异常或工程内容。关闭后重连生效。分享前仅选本次 JSONL，切勿发送整个数据目录。
 - 一键自检可用安装目录的 .\.venv\Scripts\python.exe -B -X utf8 selftest.py。检查 stdio、注册、错误处理、脱敏和离线查址。原厂编辑器版本见 installed；没有原厂编辑器时离线自检仍可能通过。
 - 并行升级时将新版解压到新的可写目录，执行 .\Upgrade.ps1 -From 'D:\GT旧版'。仅迁移已保存的模式并生成新示例，不覆盖旧安装或脚本。此前无模式配置时默认生成 Full。客户端切换到新示例后重连并核对版本。回退时切回旧条目。
 - 卸载前断开该安装的所有客户端，移除对应服务条目，执行 .\Uninstall.ps1 -WhatIf 预览，执行 .\Uninstall.ps1 回收由安装器创建的独立 .venv。保留配置、源码、缓存、诊断与工程成果。不要把个人资料或工程放入 .venv。
@@ -87,7 +99,7 @@ gt_task          {"task_id":"T…"}
 ```
 
 - gt_project_info 为磁盘文件生成标识，按扩展名提示系列。它不验证文件格式，未保存的编辑器内容不在其中。文件变化后须重新获取标识。
-- gt_screen_list 列出有对象记录的画面，GTW 额外包含识别到的空画面。gt_screen_read 和 gt_lookup 支持 summary、normal、full 及 offset、limit 分页，limit 为 1 至 50。GTW 仅识别部分 GS 属性，GTX 与 GTY 首次读取可能启动隔离导出。精确查地址需 device=true。gt_compare 传 original_id、modified_id，按画面和编号比较导出记录，不代表完整工程等价。
+- gt_screen_list 列出有对象记录的画面，GTW 额外包含识别到的空画面。gt_screen_read 和 gt_lookup 支持 summary、normal、full 及 offset、limit 分页，limit 为 1 至 1000。GTW 仅识别部分 GS 属性，GTX 与 GTY 首次读取可能启动隔离导出。精确查地址需 device=true。gt_compare 传 original_id、modified_id，按画面和编号比较导出记录，不代表完整工程等价。
 - gt_check 生成原厂检查和对象表。gt_preview 传 project_id、screen，仅支持 GTX 原厂截图。gt_modify 仅对支持的 GOT2000 GTX 执行明确清单。下例只说明格式，先用 full 核对对象与原值，宽高必须是实际分辨率。颜色批次每项使用 screen、id、field、before、after，规则同 gt_gtx_patch。两种操作不混批。GTW 和 GTY 编辑请用 Standard 或 Full 中对应的 gt_project 系列原有接口。
 
 ```json
@@ -141,7 +153,7 @@ MCP 负责读取工程、执行明确的编辑指令、隔离原厂软件、检�
 
 - 写入适配中文 GOT2000 1.410.0.3，每批 1 至 160 项，最多 64 个目标画面，每个画面内同一对象只能出现一次。涉及原生组读写的画面需符合已验证的记录结构，内部编号从 10000 连续递增，最多 255 个对象。编号有缺口、原值不符、记录不匹配时停止。
 - `文本颜色` 仅支持简单注释。`图形颜色` 仅支持已适配的双状态 Rect_12 开关和画面切换开关的 OFF 填充。原值按对象表原文传入，目标值为六位 RGB，不含井号。按原厂 RGB565 精度比较，等效值跳过写入。实际保存颜色见 `verified.changes`。
-- 仅在独立窗口站处理临时副本。前后原厂检查必须均为零错误、零警告。保存后关闭并重开，回读目标属性，核对已导出对象、编号、坐标、动作、权限、状态子记录及 JPEG 原始字节、像素和位置。原厂窗口调用尺寸暂时导出为 1×1 的差异单列在 `verified.review_sizes` 中。核验失败不发布。CSV 比较本身无法验证图片字节、外部脚本或现场行为。
+- 仅在独立窗口站处理临时副本。默认前后原厂检查均须零错误、零警告。显式 allow_existing=true 仅放行非目标画面完全一致的 GT_W00001、GT_W00002。保存后关闭并重开，回读目标属性，核对已导出对象、编号、坐标、动作、权限、状态子记录及 JPEG 原始字节、像素和位置。原厂窗口调用尺寸暂时导出为 1×1 的差异单列在 `verified.review_sizes` 中。核验失败不发布。CSV 比较本身无法验证图片字节、外部脚本或现场行为。
 - 输出含 `project.GTX`、`receipt.json`、`before` 和 `after` 下的原厂对象表及检查记录。`previews=true` 另导出所选页面的原厂截图。将本次输出用作下次输入时，校验工程摘要、回执版本、编辑器版本和报告摘要后复用基线，缺失或摘要不一致时重新导出。旧版 `design.json` 不参与复用。
 - 本机隔离测试使用 29 画面、1,334 对象的 GTX 副本。修改一处简单注释和一处开关填充，含冷重开、原厂检查与单页截图，单次调用 28.55 秒。另一次按当前原值传入相同目标值，复用基线且不截图，用时 19.77 秒，输出与输入的工程摘要一致。两个场景的操作不同。
 
@@ -156,7 +168,7 @@ GOT2000 的合并检查及跨页布局在原厂检查面板就绪后继续，等
 ## 跨画面编号核对与批量布局
 
 1. `gt_id_review` 离线比较同一工程的两份原厂全字段、全部画面对象表。传 `export` 和 `after` 两个 CSV 路径。按画面、非外观字段和子记录匹配。若同页有多个控件的功能字段相同，只接受两侧都唯一且完全一致的矩形集合。结果同时列出编号变化 `renumbered`、同号功能变化 `reused`、待核对分组 `conflicts` 和矩形变化 `moved`，这些数字可能重叠。三个明细列表均按 `offset`、`limit` 分页。请先确认对象类别、导出上限和工程版本，CSV 本身无法证明工程完整性。
-2. `gt_gtx_batch_layout` 为中文 GOT2000 1.410 的基本画面批量定位工具。传入 `gt_project_audit` 返回的 `source_sha256` 作为 `expected_sha256`，并提供实际分辨率。每条计划填写 `screen`、数字 `id`、原矩形 `before` 和目标矩形 `after`。示例中的哈希为占位符。
+2. `gt_gtx_batch_layout` 为中文 GOT2000 1.410 的基本画面或单窗口批量定位工具。窗口须单独传窗口宽高。传入 `gt_project_audit` 返回的 `source_sha256` 作为 `expected_sha256`，并提供实际分辨率。每条计划填写 `screen`、数字 `id`、原矩形 `before` 和目标矩形 `after`。示例中的哈希为占位符。
 
 ```json
 {

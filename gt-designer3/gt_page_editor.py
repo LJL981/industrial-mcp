@@ -80,7 +80,13 @@ def open_page(w, screen, *, interval=0.12):
     dlg = gt.pause_until(lambda: gt.dialog(w.pid, "打开画面"), interval=interval)
     try:
         tree = gt.child(dlg, "SysTreeView32", 6558)
-        _select(tree, screen)
+        # MSAA is thread-local. Balance the native reference even with nested pywin32 callers.
+        ole = ctypes.oledll.ole32
+        ole.CoInitializeEx(None, 2)
+        try:
+            _select(tree, screen)
+        finally:
+            ole.CoUninitialize()
         btn = gt.child(dlg, "Button", 6595)
         require("打开" in gt.readtext(btn) and gui.IsWindowEnabled(btn), "打开按钮不可用")
         w.post(btn, wc.BM_CLICK, 0, 0)
