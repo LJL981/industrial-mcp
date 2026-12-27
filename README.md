@@ -37,7 +37,7 @@
 
 | 服务 | 备份时的客户端状态 | 文件与恢复说明 |
 |---|---|---|
-| 基恩士 KV STUDIO Ver.12G | 源码快照，未加入配置模板 | [V0.9.3 Preview](keyence-kvstudio-mcp/) · [中文说明](keyence-kvstudio-mcp/使用说明.md) · [验证记录](keyence-kvstudio-mcp/VERIFICATION.md)。20 个工具，支持离线分析和隔离副本核对，默认禁用原厂写入。 |
+| 基恩士 KV STUDIO Ver.12G | 源码快照，未加入配置模板 | [V1.0.0 Preview 冻结基线](https://github.com/LJL981/industrial-mcp/tree/keyence-kvstudio-mcp-v1.0.0-preview/keyence-kvstudio-mcp) · [中文说明](keyence-kvstudio-mcp/使用说明.md) · [验收记录](keyence-kvstudio-mcp/VERIFICATION.md)。24 个工具，已验证 KV-X520 模板生成、批量重建和原厂转换。KV-X310 新增 ST 未通过。 |
 | GX Works Agent | Codex 开 | [增强脚本](gxworks/enhance.py) 配合下方 0.6.1 发行包 |
 | GX Works3 Bridge | WorkBuddy 关 | [.NET 桥接源码](gxworks3-bridge/) |
 | iFA Evolution | Codex 开，WorkBuddy 关 | [PowerShell 脚本](ifa/) |

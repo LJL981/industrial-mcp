@@ -18,7 +18,7 @@ class Tests(unittest.TestCase):
         self.addCleanup(self.close)
         self.i = 0
         resp = self.rpc("initialize",protocolVersion="2025-06-18",capabilities={},clientInfo=dict(name="test",version="1"))
-        self.assertEqual(resp["result"]["serverInfo"]["version"], "0.9.3-preview")
+        self.assertEqual(resp["result"]["serverInfo"]["version"], "1.0.0-preview")
         self.p.stdin.write('{"jsonrpc":"2.0","method":"notifications/initialized"}\n')
     def close(self):
         self.p.stdin.close()
@@ -46,8 +46,8 @@ class Tests(unittest.TestCase):
         return p
     def test_protocol(self):
         tools=self.rpc("tools/list")["result"]["tools"]
-        self.assertEqual({t["name"] for t in tools},{"kv_archive_compare","kv_file_preview","kv_file_apply","kv_status",INFO,LIST,READ,CHECK,"kv_native_start","kv_native_result","kv_native_cancel","kv_mnemonic_read","kv_program_analyze","kv_cross_reference","kv_call_graph","kv_batch_start","kv_batch_result","kv_batch_cancel","kv_change_preview","kv_change_start"})
-        self.assertTrue(sum(t["annotations"]["readOnlyHint"] for t in tools)==14)
+        self.assertEqual({t["name"] for t in tools},{"kv_project_preview","kv_project_generate","kv_variable_table","kv_build_diagnostics","kv_archive_compare","kv_file_preview","kv_file_apply","kv_status",INFO,LIST,READ,CHECK,"kv_native_start","kv_native_result","kv_native_cancel","kv_mnemonic_read","kv_program_analyze","kv_cross_reference","kv_call_graph","kv_batch_start","kv_batch_result","kv_batch_cancel","kv_change_preview","kv_change_start"})
+        self.assertTrue(sum(t["annotations"]["readOnlyHint"] for t in tools)==17)
         self.assertFalse(self.call("kv_status")["editorConnected"])
         self.assertEqual(self.rpc("ping")["result"],{})
         self.assertEqual(self.rpc("unknown")["error"]["code"],-32601)

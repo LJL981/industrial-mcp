@@ -1,6 +1,8 @@
+> **V1.0.0 Preview 已冻结**　2026-12-27 起暂停开发。仅在用户明确要求后恢复。见[冻结记录](FREEZE.md)。
+
 # KEYENCE KV STUDIO MCP 当前计划
 
-当前交付为 V0.9.3 Preview，20 个 MCP 工具。优先完成独立环境的原厂写入与无损验证，随后跨机器、跨客户端复测。正式验收要求未降低。以 [路线图](ROADMAP.md)、[支持矩阵](SUPPORT_MATRIX.md)、[问题清单](ISSUES.md) 和 [进度](PROGRESS.md) 为准。
+当前交付为 V1.0.0 Preview，24 个 MCP 工具。已通过 KV-X520 模板新建和重建。仍需验证非托管 KPR 修改、属性回读、梯形图与跨机器运行。正式验收要求未降低。以 [路线图](ROADMAP.md)、[支持矩阵](SUPPORT_MATRIX.md)、[问题清单](ISSUES.md) 和 [进度](PROGRESS.md) 为准。
 
 ## 历史计划
 

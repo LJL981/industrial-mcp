@@ -11,10 +11,10 @@ public static partial class OutputParser
     [GeneratedRegex(@"转换结果\s+(?<status>OK|NG)\s*\(\s*错误数量\s*:\s*(?<err>\d+)\s+警告数量\s*:\s*(?<warn>\d+)\s*\)", RegexOptions.Compiled)]
     private static partial Regex SummaryRegex();
 
-    [GeneratedRegex(@"^\s*(?<module>[^(\r\n]+?)\(行:(?<rung>\d+)\)(?:\(ST行:\s*(?<st>\d+)\))?\[(?<sev>错误|警告)\s*(?<code>\d+)\]:(?<msg>.+)$", RegexOptions.Compiled)]
+    [GeneratedRegex(@"^\s*(?<module>[^(\r\n]+?)\(行:(?<rung>\d+)\)(?:\(列:\s*(?<column>\d+)\))?(?:\(ST行:\s*(?<st>\d+)\))?\[(?<sev>错误|警告)\s*(?<code>\d+)\][:：](?<msg>.+)$", RegexOptions.Compiled)]
     private static partial Regex DiagRegex();
 
-    [GeneratedRegex(@"^\s*(?<module>[^(\r\n]*?)\[(?<sev>错误|警告)\s*(?<code>\d+)\]:(?<msg>.+)$", RegexOptions.Compiled)]
+    [GeneratedRegex(@"^\s*(?<module>[^(\r\n]*?)\[(?<sev>错误|警告)\s*(?<code>\d+)\][:：](?<msg>.+)$", RegexOptions.Compiled)]
     private static partial Regex DiagFallbackRegex();
 
     public static BuildResult Parse(string rawOutput, bool currentRun = false)
@@ -50,7 +50,8 @@ public static partial class OutputParser
                     StLine: int.TryParse(dm.Groups["st"].Value, out var s) ? s : 0,
                     Severity: dm.Groups["sev"].Value == "错误" ? "error" : "warning",
                     Code: dm.Groups["code"].Value,
-                    Message: dm.Groups["msg"].Value.Trim()
+                    Message: dm.Groups["msg"].Value.Trim(),
+                    Column: int.TryParse(dm.Groups["column"].Value,out var col)?col:null
                 ));
                 continue;
             }

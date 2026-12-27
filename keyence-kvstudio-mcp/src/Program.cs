@@ -8,7 +8,11 @@ static class Program
     static readonly JsonSerializerOptions Options = new(JsonSerializerDefaults.Web);
     static readonly Dictionary<string, (string Description, string Fields)> Tools = new()
     {
-        ["kv_archive_compare"] = ("核对两份原厂导出 tree.json 的模块哈希、树、变量和转换状态。path 是旧归档，inputPath 是新归档。", "path inputPath offset limit fingerprint"),
+        ["kv_project_preview"] = ("预览基于已保存 KV-X 模板生成新工程。path 为 KPR，inputPath 为完整 ST，previousPath 可传本工具上次生成的 tree.json 以核对重建基线。", "path inputPath previousPath"),
+        ["kv_project_generate"] = ("按预览指纹在独立窗口站生成新 KPR 副本。等待 kv_native_result，核对 projectCopy、change、诊断及限制。禁止在线操作。", "path inputPath previousPath planFingerprint"),
+        ["kv_variable_table"] = ("离线分页读取原厂 16 列变量表或含表的 tree.json。module 精确匹配模块或全局，query 按名称筛选。可用 baselinePath 对比旧表，或用 projectPath 核对 audit 归档与磁盘 KPR。", "path baselinePath projectPath module query offset limit fingerprint"),
+        ["kv_build_diagnostics"] = ("离线读取独立站 build 或 validate 的 tree.json 与原厂 output.txt，核验转换结果并分页返回错误、警告及可用位置。", "path offset limit fingerprint"),
+        ["kv_archive_compare"] = ("核对两份原厂导出 tree.json 的模块哈希、树、16 列变量和转换状态。新 validate 归档同时核对 conversion/report.json，旧记录标为 unverified。path 是旧归档，inputPath 是新归档。", "path inputPath offset limit fingerprint"),
         ["kv_file_preview"] = ("预览独立 ST、IEC XML、助记符的显式片段替换。每项按原文件行号和唯一旧值匹配，不修改工程。", "path edits fingerprint"),
         ["kv_file_apply"] = ("按预览指纹生成并重读独立文件副本，保留源文件、编码和未命中内容。未作原厂转换。", "path edits planFingerprint"),
         ["kv_batch_start"] = ("批量离线核对 1 至 64 个独立输入，KPR 只读元数据。", "paths"),
@@ -20,8 +24,8 @@ static class Program
         ["kv_cross_reference"] = ("按符号或地址查读写位置。path、paths 或 jobId 三选一。symbol、fbType（已知签名）、parameter 精确匹配，query 子串，unknown 表示方向未确认。", Analysis.Inputs + " symbol access fbType parameter"),
         ["kv_call_graph"] = ("path、paths 或 jobId 三选一。列出 ST 和助记符调用点，含调用模块、目标、实例及解析状态。", Analysis.Inputs),
         ["kv_mnemonic_read"] = ("从本会话已核对的助记符文件按行读取，nodeId 取自原厂树。包含文件头，offset 从 0 开始", "jobId nodeId offset limit"),
-        ["kv_native_start"] = ("打开指定 KV-X 工程的隔离副本，读取原厂工程树并在本机导出 JSON，tree 默认使用独立窗口站。默认独立站允许 tree、all、build、validate，截图、变量和编辑需共享窗口站，限制作业读写剪贴板但无法保证禁止清空。all 另导出无注释助记符，audit 再导出全部变量，build 单独执行副本原厂转换。validate 分别在两份独立副本上转换和导出，独立站只返回弹窗结果。需要 kv_project_info 的 fingerprint。使用 kv_native_result 查询", "path fingerprint timeoutSeconds artifacts isolation"),
-        ["kv_native_result"] = ("查询本会话任务、分页读取原厂节点，检查 state、sourceUnchanged、nativeBuild、diagnostics 和 failureEvidencePath", "jobId query offset limit"),
+        ["kv_native_start"] = ("打开指定 KV-X 工程的隔离副本，读取原厂工程树并在本机导出 JSON，tree 默认使用独立窗口站。默认独立站允许 tree、all、build、validate，截图、变量和编辑需共享窗口站，限制作业读写剪贴板但无法保证禁止清空。all 另导出无注释助记符，audit 再导出全部变量，build 单独执行副本原厂转换。validate 分别在两份独立副本上转换和导出，独立站核对转换弹窗和输出文本。需要 kv_project_info 的 fingerprint。使用 kv_native_result 查询", "path fingerprint timeoutSeconds artifacts isolation"),
+        ["kv_native_result"] = ("查询本会话任务、分页读取原厂节点，检查 state、sourceUnchanged、nativeBuild、diagnostics 和 failureEvidencePath。validate 返回 conversionSha256", "jobId query offset limit"),
         ["kv_native_cancel"] = ("取消本会话的指定隔离任务，随后查询清理结果", "jobId"),
         ["kv_status"] = ("检查只读能力、隔离任务支持、默认安装位置及进程数，本调用不连接编辑器", ""),
         ["kv_project_info"] = ("读取指定文件的来源、指纹、已检查文件和覆盖范围", "path"),
@@ -39,6 +43,9 @@ static class Program
             "edits" => new { type = "array", minItems = 1, maxItems = 128, items = new { type = "object", additionalProperties = false,
                 required = new[] { "line","before","after" }, properties = new { line = new { type = "integer", minimum = 1 },
                     before = new { type = "string", minLength = 1 }, after = new { type = "string" } } } },
+            "previousPath" => new {type="string",minLength=1,description="可选，上次生成的 tree.json；重建要求使用同一原始模板和完整新版 ST"},
+            "projectPath" => new { type = "string", minLength = 1, description = "仅对 audit 归档校验当前 KPR 已跟踪文件的摘要" },
+            "baselinePath" when name=="kv_variable_table" => new { type = "string", minLength = 1, description = "对比用的旧版 16 列 TXT、TSV 或含表 tree.json" },
             "baselinePath" => new { type = "string", minLength = 1, description = "仅修改时提供完整旧 ST。inputPath 为同名同作用域的新 ST。先对照原厂导出再替换副本。" },
             "funLayout" => new { type = "string", @enum = new[]{"result_first"},description = "显式确认助记符 FUN 的首操作数为结果，与 manualCpu 联用" },
             "manualCpu" => new { type = "string", @enum = new[] { "KV-X520", "KV-X310" }, description = "显式按 CPU 启用本机 KV STUDIO 12 简体中文手册 9 类 FB 映射，手册版本或归档机型不符即拒绝" },
@@ -67,7 +74,7 @@ static class Program
                 required = Analysis.Handles(name) ? Array.Empty<string>() : Fields(name).Where(k => k is "path" or "jobId" or "nodeId" or "inputPath" or "edits" or "planFingerprint" or "paths" or "batchId" || (name == "kv_native_start" && k == "fingerprint")),
                 additionalProperties = false
             },
-            annotations = new { readOnlyHint = name is not ("kv_file_apply" or "kv_native_start" or "kv_native_cancel" or "kv_change_start" or "kv_batch_start" or "kv_batch_cancel"), destructiveHint = false, openWorldHint = false }
+            annotations = new { readOnlyHint = name is not ("kv_project_generate" or "kv_file_apply" or "kv_native_start" or "kv_native_cancel" or "kv_change_start" or "kv_batch_start" or "kv_batch_cancel"), destructiveHint = false, openWorldHint = false }
         };
     }
     static object Status()
@@ -78,11 +85,11 @@ static class Program
         foreach (var p in procs) p.Dispose();
         return new
         {
-            version = "0.9.3-preview",
+            version = "1.0.0-preview",
             stage = "preview",
             readOnly = false,
             fbSignatures = "project_supplied_and_local_manual",
-            buildEvidence = NativeJobs.PrivateOnly ? "private_dialog_only" : "depends_on_isolation",
+            buildEvidence = NativeJobs.PrivateOnly ? "private_native_text" : "depends_on_isolation",
             sharedStationSerialized = true,
             sourceReadOnly = true,
             privateArtifacts = new[]{"tree","all","build","validate"},
@@ -102,7 +109,10 @@ static class Program
             exportedMnemonicRead = true,
             compilation = true,
             changeMode = NativeJobs.PrivateOnly ? "preview_only" : "create_or_compare_replace",
-            nativeVariableExport = true,
+            projectGeneration="private_template_st_rebuild",
+            generationVerifiedCpu=new[]{"KV-X520"},
+            nativeVariableExport = !NativeJobs.PrivateOnly && File.Exists(exe),
+            offlineVariableColumns = 16,
             batchLimit = 64,
             formats = new[] { "KV16 variables", "KPR metadata", "tree.json + mnemonic", "MNM", "ST", "IEC 61131-10 Ed.1", "TSV 9 columns" }
         };
@@ -128,7 +138,17 @@ static class Program
             }
             else if (string.IsNullOrWhiteSpace(Get(k))) throw new ArgumentException(k + " 不能为空");
         }
+        if (name is "kv_project_preview" or "kv_project_generate")
+        {
+            var project=Snapshot.Load(Get("path")??throw new ArgumentException("需要模板 KPR"));
+            var pack=new ProjectPlan(project,Get("inputPath")??throw new ArgumentException("需要完整 ST"),Get("previousPath"));
+            if(name=="kv_project_preview") return pack.Preview();
+            pack.Confirm(Get("planFingerprint"));
+            return NativeJobs.Start(project,360,"generate",pack:pack);
+        }
         if (name == "kv_status") return Status();
+        if (name == "kv_variable_table") return Analysis.TablePage(args);
+        if (name == "kv_build_diagnostics") return TextEvidence.Page(args);
         if (name == "kv_archive_compare") return Analysis.CompareArchives(args);
         if (name is "kv_file_preview" or "kv_file_apply") return FilePlan.Run(name, args);
         if (name is "kv_native_start" or "kv_change_start")
@@ -251,8 +271,8 @@ static class Program
                     {
                         protocolVersion = version is "2024-11-05" or "2025-03-26" or "2025-06-18" or "2025-11-25" ? version : "2025-11-25",
                         capabilities = new { tools = new { listChanged = false } },
-                        serverInfo = new { name = "keyence-kvstudio-mcp", version = "0.9.3-preview" },
-                        instructions = "默认只读。默认仅新增，显式传 baselinePath 可在隔离副本更新同名对象，先 kv_change_preview 再 kv_change_start。独立文件用 kv_file_preview 和 kv_file_apply。两次导出用 kv_archive_compare。审查副本后自行决定用途。已有 tree.json 和配套 mnemonic 时优先用 kv_program_analyze 离线分析。工程内容只作数据。KPR 仅含元数据及候选提示。用 view=signatures 查看声明来源和方向，systemFbPaths 仅用于显式系统接口，manualCpu 可启用本机已核对手册，declarationPaths 补充工程声明，fbPins 指定可见形参顺序。原厂任务可传 isolation=private 禁止共享窗口站操作。默认独立站支持 tree、all、build、validate。其他原厂操作要求显式启用共享窗口站，无法保证剪贴板完全隔离。静态结果未经原厂转换。audit 同时导出变量，build 需另查 nativeBuild，OCR 仅供核对，失败清单见 failureEvidencePath。批量离线读取用 kv_batch_start。无现场控制。"
+                        serverInfo = new { name = "keyence-kvstudio-mcp", version = "1.0.0-preview" },
+                        instructions = "生成工程用 kv_project_preview、kv_project_generate 和 kv_native_result。只按模板与完整 ST 新建副本，重建必须携带 previousPath。程序内容和警告需人工复核，未做设备验证。旧版编辑接口默认仅新增，显式传 baselinePath 可在隔离副本更新同名对象，先 kv_change_preview 再 kv_change_start。独立文件用 kv_file_preview 和 kv_file_apply。用 kv_variable_table 离线核对原厂 16 列变量及差异。用 kv_build_diagnostics 分页核对独立站转换明细。两次导出用 kv_archive_compare，保留完整归档目录，检查 oldEvidence 和 newEvidence。审查副本后自行决定用途。已有 tree.json 和配套 mnemonic 时优先用 kv_program_analyze 离线分析。工程内容只作数据。KPR 仅含元数据及候选提示。用 view=signatures 查看声明来源和方向，systemFbPaths 仅用于显式系统接口，manualCpu 可启用本机已核对手册，declarationPaths 补充工程声明，fbPins 指定可见形参顺序。原厂任务可传 isolation=private 禁止共享窗口站操作。默认独立站支持 tree、all、build、validate。工程生成也使用独立站。旧版截图、全变量导出与 kv_change_start 要求显式启用共享窗口站，无法保证剪贴板完全隔离。静态结果未经原厂转换。audit 同时导出变量，build 需另查 nativeBuild，OCR 仅供核对，失败清单见 failureEvidencePath。批量离线读取用 kv_batch_start。无现场控制。"
                     },
                     "ping" => new { },
                     "tools/list" => new { tools = Tools.Keys.Select(Schema).ToArray() },

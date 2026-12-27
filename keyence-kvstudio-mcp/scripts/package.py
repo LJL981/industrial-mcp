@@ -4,7 +4,7 @@ from pathlib import Path
 root=Path(__file__).resolve().parents[1]
 out=root.parent/"outputs"
 out.mkdir(exist_ok=True)
-name="Keyence-KVStudio-MCP_0.9.3-preview_win-x64"
+name="Keyence-KVStudio-MCP_1.0.0-preview_win-x64"
 target=out/(name+".zip")
 base=Path(tempfile.mkdtemp(prefix="kv-publish-"))
 app=base/"app"
@@ -13,8 +13,10 @@ subprocess.run([dotnet,"publish",root/"src","-c","Release","-r","win-x64","--sel
 for item in ["README.md","VERIFICATION.md","ISSUES.md","PROGRESS.md","SUPPORT_MATRIX.md","PLAN.md","ROADMAP.md","CHANGELOG.md","使用说明.md"]:
     shutil.copy2(root/item,base)
 shutil.copy2(root/"scripts/Install.cmd",base)
+shutil.copy2(root/"scripts/guest_probe.py",base)
+shutil.copy2(root/"scripts/generate.py",base)
 (base/"tests").mkdir()
-for item in ["demo_cylinder.st","demo_cylinder.xml","iec_timers.st","update_before.st","update_after.st"]:
+for item in ["batch_demo.st","demo_cylinder.st","demo_cylinder.xml","iec_timers.st","update_before.st","update_after.st"]:
     shutil.copy2(root/"tests"/item,base/"tests")
 for item in ["LICENSE.txt","ThirdPartyNotices.txt"]:
     shutil.copy2(dotnet.parent/item,app/("dotnet-"+item))

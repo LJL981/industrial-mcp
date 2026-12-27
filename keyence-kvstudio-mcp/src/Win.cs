@@ -57,6 +57,7 @@ static class Win
     [DllImport("user32", EntryPoint = "GetWindowLongW")] static extern int Style(nint h,int index);
     [DllImport("user32")] public static extern bool ShowWindowAsync(nint h,int command);
     static bool privateStation;
+    public static bool PrivateStation => privateStation;
     public static bool Visible(nint h) => privateStation ? (Style(h,-16) & 0x10000000)!=0 : IsVisible(h);
     [DllImport("user32", EntryPoint = "IsWindowEnabled")] public static extern bool Enabled(nint h);
     public static string Isolate(bool interactive)

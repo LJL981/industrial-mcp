@@ -19,6 +19,11 @@ try:
         if v["state"]=="completed":
             assert v["sourceUnchanged"] and v["isolation"]=="private_station" and v["desktop"].startswith("KVA_")
             assert v["nativeBuild"]==expected
+            if mode in ("build","validate"):
+                d=call(p,"build_diagnostics",path=v["treeExportPath"],limit=5)
+                assert d["nativeBuild"]==expected
+                assert (d["errorCount"],d["warningCount"])=={"KV_SAMPLE":(27,0),"KV_GOOD":(0,3),"KV_CAM":(0,0)}[sample]
+                print("diagnostics",d["errorCount"],d["warningCount"],flush=True)
             if mode in ("validate","all"):
                 assert v["mapping"]=="matched"
                 print(call(p,"program_analyze",jobId=job)["modules"],flush=True)

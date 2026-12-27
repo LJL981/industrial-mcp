@@ -13,12 +13,21 @@ async def run():
         init=await c.initialize()
         print(init.serverInfo.name,init.serverInfo.version,init.protocolVersion)
         tools=(await c.list_tools()).tools
-        assert len(tools)==20
+        assert len(tools)==24
         async def call(tool,**args):
             res=await c.call_tool(tool,args)
             assert not res.isError,res.content
             print(tool,"OK")
             return res.structuredContent
+        if os.getenv("KV_GOOD"):
+            plan=await call("kv_project_preview",path=os.environ["KV_GOOD"],inputPath=str(tests/"batch_demo.st"))
+            assert plan["programs"]==1 and plan["functionBlocks"]==1
+        if os.getenv("KV_ARCHIVE"):
+            table=await call("kv_variable_table",path=os.environ["KV_ARCHIVE"],module="全局",query="_SocketNum",limit=1)
+            assert table["globals"]>0 and len(table["items"][0]["comments"])==8
+        if os.getenv("KV_TEXT"):
+            d=await call("kv_build_diagnostics",path=os.environ["KV_TEXT"],limit=2)
+            assert d["errorCount"]==27 and d["nextOffset"]==2 and d["items"][0]["code"]=="214"
         st=str(tests/"demo_cylinder.st")
         assert (await call("kv_status"))["sourceReadOnly"]
         signatures=await call("kv_program_analyze",path=st,view="signatures",systemFbPaths=[str(tests/"iec_timers.st")],module="TON")

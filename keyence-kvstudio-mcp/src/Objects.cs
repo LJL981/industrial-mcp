@@ -46,8 +46,9 @@ sealed partial class Snapshot
             }
             else
             {
-                using var reader = new StreamReader(new MemoryStream(data), new UTF8Encoding(false, true), true);
-                var text = reader.ReadToEnd();
+                var text = data.AsSpan().StartsWith(new byte[]{255,254}) ? new UnicodeEncoding(false,false,true).GetString(data,2,data.Length-2) :
+                    data.AsSpan().StartsWith(new byte[]{254,255}) ? new UnicodeEncoding(true,false,true).GetString(data,2,data.Length-2) :
+                    new UTF8Encoding(false,true).GetString(data).TrimStart('\uFEFF');
                 if (text.Contains('\0')) throw new FormatException("文本含空字符，请确认编码");
                 if (Ext == ".st") St(text);
                 else Tsv(text);
@@ -73,10 +74,12 @@ sealed partial class Snapshot
     }
 
     public IecProjectPayload? Payload;
-    public bool UnsupportedUpdateSection;
+    public bool UnsupportedUpdateSection, UnsupportedGenerationSection;
     void St(string text)
     {
-        UnsupportedUpdateSection = StSourceParser.TokenizeCode(text).Any(t => t.IsWord && t.Text.ToUpperInvariant() is
+        var tokens=StSourceParser.TokenizeCode(text);
+        UnsupportedGenerationSection=tokens.Any(t=>t.IsWord && t.Text.ToUpperInvariant() is "VAR_TEMP" or "VAR_EXTERNAL" or "PERSISTENT");
+        UnsupportedUpdateSection = tokens.Any(t => t.IsWord && t.Text.ToUpperInvariant() is
             "VAR_TEMP" or "VAR_EXTERNAL" or "VAR_INPUT" or "VAR_OUTPUT" or "VAR_IN_OUT" or "PERSISTENT" or "RETAIN" or "CONSTANT");
         var p = Payload = StSourceParser.Read(text, Warnings);
         if (Warnings.Count != 0) Unread.Add("存在未覆盖的声明，详见 warnings");
@@ -172,6 +175,7 @@ sealed partial class Snapshot
         Unread.Add("仅索引 IEC 类型、程序、函数、功能块和变量，未解析图形网络");
     }
 
+    public List<string[]> KvRows { get; private set; } = [];
     void Tsv(string text)
     {
         var rows = text.ReplaceLineEndings("\n").Split('\n');
@@ -184,6 +188,7 @@ sealed partial class Snapshot
                 var f = rows[n].Split('\t');
                 if (f.Length != 16 || string.IsNullOrWhiteSpace(f[0]) || f[5] is not ("TRUE" or "FALSE" or "") || f[6] is not ("TRUE" or "FALSE" or "")) throw new FormatException($"第 {n + 1} 行不是已验证的原厂变量格式");
                 var v = new IecVarDef(f[1], f[2], f[4], f[8], f[5] == "TRUE", f[6] == "TRUE", f[3]);
+                KvRows.Add(f);
                 Add("variable", v.Name, f[0] == "全局" ? "" : f[0], "KV16:" + (n + 1), v, v.DataType);
             }
             return;

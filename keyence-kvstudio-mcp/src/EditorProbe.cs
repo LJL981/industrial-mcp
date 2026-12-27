@@ -130,6 +130,17 @@ static class EditorProbe
             object? variables = null, diagnostics = null;
             string nativeBuild = "not_run";
             string[] dialogText = [];
+            if (artifacts == "seed")
+            {
+                if(interactive || replaceCount!=0) throw new IOException("只允许独立站新建");
+                Win.PostMessage(main,0x112,0xf030,0); Thread.Sleep(400);
+                Stage("import_xml");
+                NativeOps.Import(editor.Pid,main,Path.Combine(dir,"changes.xml"),title,0);
+                Thread.Sleep(1800);
+                editor.VerifyWindow(main,desktop);
+                Stage("save_copy");
+                NativeOps.Save(editor.Pid,main,title);
+            }
             if (artifacts == "import")
             {
                 Stage("import_xml");
@@ -144,7 +155,7 @@ static class EditorProbe
                 Stage("diagnostics");
                 if (interactive) { try { screenshot = Capture(main, dir); } catch (Exception) { screenshot = "capture_failed"; } }
                 diagnostics = interactive ? BuildEvidence.Collect(editor.Pid, main, dir, rows) :
-                    new { origin = "private_dialog_only", warning = "独立站仅确认本次转换弹窗，不提供截图和警告明细" };
+                    TextEvidence.Export(editor.Pid, main, path, dir, nativeBuild);
                 var result = JsonSerializer.SerializeToNode(diagnostics, new JsonSerializerOptions(JsonSerializerDefaults.Web))!;
                 var parsed = result["parsed"];
                 if (parsed != null && (parsed["success"]?.GetValue<bool>() != true ||

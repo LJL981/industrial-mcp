@@ -25,23 +25,18 @@ sealed partial class Analysis
         }
         int changedModules=rows.Count;
         bool compared=a.Variables!=null && b.Variables!=null;
+        int start=args["offset"]?.GetValue<int>()??0,limit=args["limit"]?.GetValue<int>()??50;
+        var items=rows.Skip(start).Take(limit).ToList();
+        int total=rows.Count;
         if(compared && a.Variables!.Sha256!=b.Variables!.Sha256)
         {
-            var old=left.symbols.ToDictionary(i=>Key(i.Scope,i.Name),Ci);
-            var now=right.symbols.ToDictionary(i=>Key(i.Scope,i.Name),Ci);
-            foreach(var key in old.Keys.Union(now.Keys,Ci).Order(Ci))
-            {
-                var x=old.GetValueOrDefault(key);var y=now.GetValueOrDefault(key);
-                if(x==null || y==null || (x with {File="",Origin=""})!=(y with {File="",Origin=""}))
-                    rows.Add(new {kind="variable",before=x,after=y});
-            }
+            foreach(var change in TableChanges(left.variableTable!,right.variableTable!,null,null))
+                if(total++>=start && items.Count<limit) items.Add(change);
         }
-        int start=args["offset"]?.GetValue<int>()??0,limit=args["limit"]?.GetValue<int>()??50;
-        var items=rows.Skip(start).Take(limit).ToArray();
         return new { fingerprint, cpu=left.observedCpu, treeUnchanged=a.Nodes.SequenceEqual(b.Nodes),changedModules,
-            oldBuild=a.NativeBuild,newBuild=b.NativeBuild,oldProject=a.SourceFingerprint,newProject=b.SourceFingerprint,
+            oldEvidence=left.evidence,newEvidence=right.evidence,oldBuild=a.NativeBuild,newBuild=b.NativeBuild,oldProject=a.SourceFingerprint,newProject=b.SourceFingerprint,
             variableTableCompared=compared,variableTableHashEqual=compared ? a.Variables!.Sha256==b.Variables!.Sha256 : (bool?)null,
-            warning="只对比归档。变量逐项比较名称、作用域、类型、地址及首列注释；其他属性请核对表摘要。未比较运行语义。",
-            total=rows.Count,items,nextOffset=start+items.Length<rows.Count ? start+items.Length : (int?)null };
+            warning="只对比归档。按作用域和变量名对比16列，忽略行顺序；未导出的属性未知。未比较运行语义。",
+            total,items,nextOffset=start+items.Count<total ? start+items.Count : (int?)null };
     }
 }

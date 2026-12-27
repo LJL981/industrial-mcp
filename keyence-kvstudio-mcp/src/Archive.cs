@@ -4,8 +4,10 @@ sealed partial class Analysis
 {
     sealed record VariableFile(string File, string Sha256, int Rows);
     sealed record Archive(string Origin, bool Closed, string Coverage, string SourceFingerprint, int NodeCount,
-        List<EditorProbe.Node> Nodes, Mnemonic.Inventory Inventory, VariableFile? Variables, string? Title, string? NativeBuild);
+        List<EditorProbe.Node> Nodes, Mnemonic.Inventory Inventory, VariableFile? Variables, string? Title, string? NativeBuild, string? Artifacts, Entry[]? Files);
 
+    Snapshot? variableTable;
+    string evidence = "unverified";
     Archive ReadArchive(string path)
     {
         var file = Snapshot.Load(path, manifest: true);
@@ -22,6 +24,7 @@ sealed partial class Analysis
              (n.Parent is int id ? (id < 1 || id >= n.Id || report.Nodes[id - 1].Depth + 1 != n.Depth) : n.Depth != 0))
                 throw new IOException("原厂树父子关系无效");
         }
+        evidence = PairEvidence.Check(System.Text.Json.Nodes.JsonNode.Parse(data)!.AsObject(),Path.GetDirectoryName(file.PathName)!);
         observedCpu = ArchiveCpu(report.Nodes) ?? "unknown";
         if (report.Title is string title && System.Text.RegularExpressions.Regex.Match(title,
             @"\[编辑器:\s*(KV-[A-Za-z0-9]+)\]") is { Success: true } match && match.Groups[1].Value != observedCpu)
@@ -35,13 +38,15 @@ sealed partial class Analysis
         if (report.Inventory.Status != observed.Status || report.Inventory.UnmatchedTreeNodes == null ||
                 !observed.UnmatchedTreeNodes.SequenceEqual(report.Inventory.UnmatchedTreeNodes) ||
                 !observed.Files.SequenceEqual(report.Inventory.Files)) throw new IOException("文件摘要、名称或节点映射与清单不一致");
-        sources.Add(new { path = file.PathName, file.Fingerprint, report.SourceFingerprint, format = "archive", mapping = observed.Status });
+        sources.Add(new { path = file.PathName, file.Fingerprint, report.SourceFingerprint, format = "archive", evidence, mapping = observed.Status });
         keys.Add(file.Fingerprint);
         if (report.Variables is { } vars)
         {
             if (vars.File != "variables.txt") throw new IOException("变量表名称异常");
             var table = Snapshot.Load(Path.Combine(Path.GetDirectoryName(file.PathName)!, vars.File));
             if (table.Files[0].Sha256 != vars.Sha256 || table.Items.Count != vars.Rows || table.Items.Any(i => !i.Origin.StartsWith("KV16:"))) throw new IOException("变量表与清单不一致");
+            RequireTable(table);
+            variableTable = table;
             AddSnapshot(table, declarationsOnly: true);
         }
         warnings.Add("已核对本地清单与文件一致性，未检查当前 KPR 或编辑器状态");

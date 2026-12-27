@@ -57,7 +57,9 @@ public sealed record BuildDiagnostic(
     int StLine,
     string Severity,
     string Code,
-    string Message);
+    string Message,
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    int? Column = null);
 
 public sealed record BuildResult(
     bool Success,

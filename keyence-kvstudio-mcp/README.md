@@ -1,7 +1,19 @@
-# KEYENCE KV STUDIO MCP · 工程核对、转换和副本编辑
-**Offline analysis and isolated project checks for KV STUDIO Ver.12G**
+# KEYENCE KV STUDIO MCP · ST 工程生成、批量重建与转换验证
+**ST project generation and validation for KV STUDIO Ver.12G**
 
-![Version](https://img.shields.io/badge/version-0.9.3_Preview-orange)
+> **V1.0.0 Preview 已冻结**　2026-12-27 起暂停开发。仅在用户明确要求后恢复。见[冻结记录](FREEZE.md)。
+
+在已保存的 KV-X520 模板上创建新工程副本，批量导入 ST、FB、结构体与变量。新进程执行原厂转换和助记符回读。修改已生成工程时从原模板与完整新版 ST 重建，保留旧版。任意客户 KPR 的原位无损修改、梯形图回写和现场运行尚未验收。
+
+[生成指南](使用说明.md) · [变更记录](CHANGELOG.md) · [验收与限制](ISSUES.md)
+
+```powershell
+# 在解压后的安装包目录中预览，再按明确清单创建新副本
+python -X utf8 generate.py "D:/KV/Template.kpr" tests/batch_demo.st
+python -X utf8 generate.py "D:/KV/Template.kpr" tests/batch_demo.st --apply
+```
+
+![Version](https://img.shields.io/badge/version-1.0.0_Preview-orange)
 ![Platform](https://img.shields.io/badge/platform-Windows_x64-blue)
 ![Runtime](https://img.shields.io/badge/.NET-10-512BD4)
 
@@ -10,14 +22,14 @@
 | 范围 | 当前能力 | 限制 |
 |---|---|---|
 | 离线文件 | 分析 ST、IEC XML 和 MNM，预览并生成新文件 | 不回写 KPR |
-| 原厂工程 | 在独立窗口站读取工程树、转换、导出助记符、交叉核对 | 转换只记录弹窗结果，默认禁用截图、变量表导出和工程编辑 |
+| 原厂工程 | 在独立窗口站读取工程树、转换、导出助记符、交叉核对 | 转换核对原厂弹窗与文本，默认禁用截图、全变量导出和旧版覆盖式编辑 |
 | 设备 | 不提供 PLC 通信工具 | 未做现场验证 |
 
 <a id="quick-start"></a>
 ## 源码快速上手 / Quick Start
 
 1. 安装 Windows x64 版 .NET 10 SDK 和 Python 3，在本目录打开 PowerShell。
-2. 构建并运行离线测试。公开源码不含本地工程和验收归档。本次独立构建通过 67 项，另有 24 项因缺少外部条件跳过。
+2. 构建并运行离线测试。公开源码不含本地工程和验收归档。缺少本地样本的测试会跳过。完整验收记录见 VERIFICATION.md。
 
 ```powershell
 $env:DOTNET_ROOT = Split-Path (Get-Command dotnet.exe).Source
@@ -29,15 +41,19 @@ python scripts/package.py
 
 3. 用下方配置接入客户端，或将这段提示交给有本地文件权限的 AI 助手。
 
-> 请核对本机 KeyenceKv.exe 的路径，保留现有配置，生成启用独立窗口站的 stdio 配置片段。先检查工具列表是否有 20 项，只读取 tests/demo_cylinder.st 验证离线功能，不启动原厂软件。
+> 请核对本机 KeyenceKv.exe 的路径，保留现有配置，生成启用独立窗口站的 stdio 配置片段。先检查工具列表是否有 24 项，只读取 tests/demo_cylinder.st 验证离线功能，不启动原厂软件。
 
-通过 stdio 提供 20 个工具。已有导出文件时可直接离线分析，无需启动编辑器。指定已保存的工程入口后，服务核对指纹并在副本上启动原厂软件，读取工程树。无注释助记符导出需要显式选择。无 PLC 操作，不连接已有窗口，不自动切换到用户前台。
+通过 stdio 提供 24 个工具。已有导出文件时可直接离线分析，无需启动编辑器。指定已保存的工程入口后，服务核对指纹并在副本上启动原厂软件，读取工程树。无注释助记符导出需要显式选择。无 PLC 操作，不连接已有窗口，不自动切换到用户前台。
 
-## V0.9.3 Preview 当前入口
+## V1.0.0 Preview 当前入口
+
+生成工具使用 kv_project_preview 和 kv_project_generate。只读工具 kv_variable_table，支持原厂 16 列 TXT、TSV 和含变量表的 tree.json。可分页筛选全局与局部变量，逐列比较两份表。对 audit 归档可传 projectPath 核对磁盘工程受跟踪文件。独立站仍不能实时导出变量。详见[中文使用说明](使用说明.md)。
+
+新 validate 归档要连同 conversion/report.json 和 conversion/output.txt 一起保留。kv_archive_compare 返回 oldEvidence 和 newEvidence。consistent_private_text 表示文本与记录一致，旧版 consistent_private_dialog 仅核对弹窗记录，转换是否成功另看 oldBuild 和 newBuild。安装包中的 guest_probe.py 默认只做环境检查。专用虚拟机交互功能尚未验收。
 
 [中文安装和操作说明](使用说明.md) · [验收记录](VERIFICATION.md) · [支持矩阵](SUPPORT_MATRIX.md) · [未解决项](ISSUES.md) · [开发路线](ROADMAP.md)
 
-本版默认独立窗口站。支持 tree、all、build、validate。validate 在两份隔离副本上分别转换、导出并核对树。转换只记录原厂弹窗。audit、screenshot 和 kv_change_start 依赖共享站，在默认设置下禁止。历史示例与当前策略不同处以本节为准。
+本版默认独立窗口站。支持 tree、all、build、validate。validate 在两份隔离副本上分别转换、导出并核对树。独立站用 kv_build_diagnostics 分页读取原厂错误、警告及可用位置。audit、screenshot 和 kv_change_start 依赖共享站，在默认设置下禁止。历史示例与当前策略不同处以本节为准。
 
 独立 ST、IEC XML 和 MNM 使用 kv_file_preview、kv_file_apply，修改输出到新目录。kv_program_analyze 增加 networks 和 schedule。两次完整导出用 kv_archive_compare。原厂指令手册加 funLayout=result_first 可按明确顺序分析 11 类函数。详见中文说明。
 
@@ -134,8 +150,8 @@ python scripts/package.py
 
 先用 kv_project_info 获取 source.fingerprint。调用 kv_native_start 并传入 path、fingerprint、artifacts。建议 audit 和 build 设置 timeoutSeconds 为 90。使用 kv_native_result 查询 jobId，直至 state 结束。任务结束与转换通过分别判断。
 
-- audit 将工程树、助记符和原厂“全部变量”16 列 TXT 放在同一任务目录。分析时传 jobId 或该目录的 tree.json，服务会复核摘要并加载变量。单独的全局和局部记录包含展开的数组元素、结构成员和系统变量。只提取第一列注释，不推算运行时下标。原厂 TXT 不保证列出 FB 形参方向。
-- build 在全新副本执行原厂转换。仅在 state=completed、sourceUnchanged=true 且 nativeBuild=passed 时认定通过。failed 表示未通过。未识别对话框、失去副本身份或超时一律不能视为成功。检查 diagnostics 及截图，输出树为自绘控件时尝试用本地 Windows 中文 OCR 读取最多 12 张分页截图。ocr_unverified 可能缺行、重行或错字。警告数量、模块、行号和消息以原厂界面为准。Windows OCR 失败不改变原厂弹窗的结论。
+- audit 将工程树、助记符和原厂“全部变量”16 列 TXT 放在同一任务目录。分析时传 jobId 或该目录的 tree.json，服务会复核摘要并加载变量。单独的全局和局部记录包含展开的数组元素、结构成员和系统变量。通用程序分析只提取第一列注释，kv_variable_table 返回全部八列注释，不推算运行时下标。原厂 TXT 不保证列出 FB 形参方向。
+- build 在全新副本执行原厂转换。仅在 state=completed、sourceUnchanged=true 且 nativeBuild=passed 时认定通过。failed 表示未通过。未识别对话框、失去副本身份或超时一律不能视为成功。默认使用原厂文本。仅以下历史共享站模式检查 diagnostics 及截图，输出树为自绘控件时尝试用本地 Windows 中文 OCR 读取最多 12 张分页截图。ocr_unverified 可能缺行、重行或错字。警告数量、模块、行号和消息以原厂界面为准。Windows OCR 失败不改变原厂弹窗的结论。
 - 所有结果仅覆盖列出的工程文件，不包含未保存编辑、用户文档及存储卡内容。任务资料留在本机，可能包含敏感工程信息。
 
 ### 新增对象到副本
@@ -229,17 +245,18 @@ logic 组合常用触点、ANL/ORL、MPS/MRD/MPP、输出及调用条件。BOX_S
 
 ## 隔离读取
 
-本机验证范围为默认路径下的简体中文 KV STUDIO Ver.12G 12.42.0.0 和一个 KV-X520 样例。原厂任务在同一会话内串行执行，最多保留 16 条查询记录。
+本机验证范围为默认路径下的简体中文 KV STUDIO Ver.12G 12.42.0.0 、KV-X520 样本和 KV-X310 CamRead。原厂任务在同一会话内串行执行，最多保留 16 条查询记录。
 
 | artifacts | 运行环境 | 请求产物 |
 |---|---|---|
 | tree，默认 | 独立窗口站、独立剪贴板 | tree.json |
-| screenshot | 同一窗口站中的独立隐藏桌面 | 工程树和编辑器截图 |
-| audit | 独立隐藏桌面 | all 及 16 列变量表 |
-| build | 独立隐藏桌面 | 原厂转换结果、可用诊断及截图 |
-| all | 同一窗口站中的独立隐藏桌面 | 工程树、截图和原厂无注释 .mnm 文件 |
+| screenshot | 仅共享站，默认禁止 | 工程树和编辑器截图 |
+| audit | 仅共享站，默认禁止 | all 及 16 列变量表 |
+| build | 默认独立窗口站 | 原厂弹窗与 output.txt，默认无截图 |
+| validate | 两个独立窗口站 | 比对树、助记符、转换结果与 conversion/output.txt |
+| all | 默认独立窗口站 | 工程树和原厂无注释 .mnm 文件 |
 
-**剪贴板边界**　新版本默认独立窗口站，不自动退回共享站。仅在共享模式的同名替换中向任务表格发送定向按键消息。独立站不支持原厂截图和全部变量弹窗。
+**剪贴板边界**　新版本默认独立窗口站，不自动退回共享站。独立站只向已核验的任务进程文件菜单定向发送子菜单助记字符，不模拟全局键盘。共享模式同名替换使用定向表格消息。独立站不支持原厂截图和全部变量弹窗。
 
 1. 调用 kv_project_info 获取 source.fingerprint，检查 CPU、missing 和 files。
 2. 调用 kv_native_start，提供相同 path、fingerprint 和所需 artifacts。timeoutSeconds 默认 45，audit 和 build 默认 90，可选 1 至 90，清理及源文件复核另计。
@@ -268,6 +285,10 @@ logic 组合常用触点、ANL/ORL、MPS/MRD/MPP、输出及调用条件。BOX_S
 | kv_program_analyze | 分析输入、可选 view | summary、networks、schedule、instructions、logic、variables、devices、interfaces、signatures 或 diagnostics |
 | kv_cross_reference | 分析输入、可选 symbol、access | 精确符号或地址，read、write、read_write、unknown |
 | kv_call_graph | 分析输入 | 调用模块、行号、目标、实例及解析状态 |
+| kv_project_preview | path、inputPath、可选 previousPath | 模板及 ST 预检、变更摘要、指纹 |
+| kv_project_generate | 同预览、planFingerprint | 异步生成新工程，以 kv_native_result 查询 |
+| kv_variable_table | path、可选 baselinePath 或 projectPath、module、query、offset、limit、fingerprint | 全部 16 列变量、归档与工程核对、字段差异 |
+| kv_build_diagnostics | path、可选 offset、limit、fingerprint | 从独立站转换归档分页读取原厂错误和警告 |
 | kv_native_result | jobId、可选 query、offset、limit | 进度、状态、原厂树、输出诊断、失败清单及导出路径 |
 | kv_mnemonic_read | jobId、nodeId、可选 offset、limit | 按行读取已唯一匹配的原厂助记符 |
 | kv_native_cancel | jobId | 请求停止本会话的任务 |

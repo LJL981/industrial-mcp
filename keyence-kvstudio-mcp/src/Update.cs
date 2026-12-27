@@ -51,7 +51,7 @@ sealed partial class Change
         baselineVerified = false, warning = "替换整个同名对象。旧值在执行时按原厂导出核对，未导出的注释和属性无法验证。"
     };
 
-    static void VerifyBody(string folder, Mnemonic.FileRecord file, Item m)
+    internal static void VerifyBody(string folder, Mnemonic.FileRecord file, Item m)
     {
         if (file.Name != m.Name || file.ModuleType != (m.Kind == "program" ? 0 : 2))
             throw new IOException("目标模块名称或种类不一致：" + m.Name);

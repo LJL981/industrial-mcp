@@ -40,7 +40,19 @@ static partial class NativeOps
     public static void Import(int pid, nint main, string file, string title, int replaceCount)
     {
         Menu(pid, main, "文件(F)");
-        Expand(Popup(pid, "导入(I)", "保存项目(S)"));
+        var item=Popup(pid, "导入(I)", "保存项目(S)");
+        if (!Win.PrivateStation) Expand(item);
+        else
+        {
+            var menu=TreeWalker.ControlViewWalker.GetParent(item);
+            var h=(nint)menu.Current.NativeWindowHandle;
+            if(menu.Current.ProcessId!=pid || !Win.Windows(pid).Contains(h) || !Win.Visible(h) ||
+               !Win.Text(h,true).StartsWith("WindowsForms10.Window.20808") ||
+               !item.TryGetCurrentPattern(ExpandCollapsePattern.Pattern,out _) ||
+               menu.FindAll(TreeScope.Children,Condition.TrueCondition).Cast<AutomationElement>()
+                    .Count(x=>x.Current.Name.Contains("(I)",StringComparison.OrdinalIgnoreCase))!=1 ||
+               !Win.PostMessage(h,0x102,'i',1)) throw new IOException("无法确认隔离导入菜单");
+        }
         var action = Invoke(Popup(pid, "导入 IEC 61131-10 XML(I)...", "导入程序(M)..."));
         var dlg = Dialog(pid, "IEC 61131-10 XML 导入");
         FileName(pid, dlg, "*.xml", file, 1148);
@@ -56,8 +68,22 @@ static partial class NativeOps
     public static void Save(int pid, nint main, string title)
     {
         if (Win.Text(main) != title[..^1] + " *]") throw new IOException("保存前副本标题不匹配");
-        Menu(pid, main, "文件(F)");
-        var action = Invoke(Popup(pid, "保存项目(S)", "导入(I)"));
+        AutomationElement LocateSave()
+        {
+            if (Win.Text(main)!=title[..^1]+" *]" || !Win.Enabled(main))
+                throw new IOException("保存前副本状态变化");
+            Menu(pid,main,"文件(F)");
+            return Popup(pid,"保存项目(S)","导入(I)");
+        }
+        AutomationElement save;
+        try { save=LocateSave(); }
+        catch (IOException ex) when (Win.PrivateStation && ex.Message=="未确认原厂控件：保存项目(S)" &&
+            !Win.Windows(pid).Any(h=>Win.Visible(h) && (Win.Text(h,true)=="#32770" || Win.Text(h,true).StartsWith("WindowsForms10.Window.20808"))))
+        {
+            Thread.Sleep(650);
+            save=LocateSave();
+        }
+        var action = Invoke(save);
         Wait(() => Win.Text(main) == title && Win.Enabled(main) ? 1 : 0, "保存副本", 18000);
         if (!action.Wait(5000)) throw new IOException("保存未返回");
     }

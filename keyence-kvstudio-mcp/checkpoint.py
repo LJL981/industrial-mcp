@@ -4,7 +4,7 @@ import sys, hashlib, zipfile, re
 root=Path(__file__).resolve().parent
 def digest(p): return hashlib.sha256(p.read_bytes()).hexdigest()
 def checkpoint(version,restore=False):
-    if not re.fullmatch(r"[0-9]+(?:[.][0-9]+){2}(?:-[a-z]+)?",version): raise ValueError("invalid version")
+    if not re.fullmatch(r"[0-9]+(?:[.][0-9]+){2}(?:-[a-z]+(?:[.][0-9]+)?)?",version): raise ValueError("invalid version")
     dest=root/"releases"
     dest.mkdir(exist_ok=True)
     z=dest/f"kv-{version}-source.zip"

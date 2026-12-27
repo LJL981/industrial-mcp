@@ -6,12 +6,12 @@ using System.Security.Cryptography;
 static class NativeJobs
 {
     public static bool PrivateOnly => Environment.GetEnvironmentVariable("KV_REQUIRE_PRIVATE_STATION")?.Trim() != "0";
-    public static bool IsPrivate(string mode) => mode is "tree" or "validate" or "private_build" or "private_all";
+    public static bool IsPrivate(string mode) => mode is "generate" or "private_seed" or "tree" or "validate" or "private_build" or "private_all";
     static readonly object Gate = new();
     static readonly Dictionary<string, Run> Runs = new();
     static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
     static string Root => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "KeyenceKvMcp", "Runs");
-    sealed class Run(Snapshot source, int seconds, string artifacts, Change? plan)
+    sealed class Run(Snapshot source, int seconds, string artifacts, Change? plan, ProjectPlan? pack)
     {
         public string? Cpu => source.Cpu;
         public readonly string Id = Guid.NewGuid().ToString("N");
@@ -47,6 +47,7 @@ static class NativeJobs
                 version = Report?["version"],
                 nodeCount = Report?["nodeCount"],
                 origin = Report?["origin"],
+                conversionSha256 = Report?["conversionSha256"],
                 screenshot = Report?["screenshot"],
                 screenshotPath = Image,
                 treeExportPath = Export,
@@ -69,7 +70,7 @@ static class NativeJobs
                 failureEvidencePath = FailurePath,
                 lastBuildStage = LastBuild?["artifacts"],
                 change = Report?["change"],
-                projectCopy = State == "completed" && plan != null ? Path.Combine(Folder, "verified", Path.GetFileName(source.PathName)) : null,
+                projectCopy = State == "completed" && (plan != null || pack != null) ? Path.Combine(Folder, "verified", Path.GetFileName(source.PathName)) : null,
                 nativeBuild = Report?["nativeBuild"]?.GetValue<string>() ?? LastBuild?["nativeBuild"]?.GetValue<string>() ?? "not_run",
                 variables = Report?["variables"],
                 variablePath = Report?["variables"] == null ? null : Path.Combine(Folder, "variables.txt"),
@@ -79,13 +80,14 @@ static class NativeJobs
             };
         }
 
-        void Copy(string destination, CancellationToken ct)
+        void Copy(string destination, CancellationToken ct, Snapshot? saved = null)
         {
             Directory.CreateDirectory(destination);
-            foreach (var f in source.Files)
+            var fromProject=saved??source;
+            foreach (var f in fromProject.Files)
             {
                 ct.ThrowIfCancellationRequested();
-                var from = Path.Combine(Path.GetDirectoryName(source.PathName)!, f.File);
+                var from = Path.Combine(Path.GetDirectoryName(fromProject.PathName)!, f.File);
                 if ((File.GetAttributes(from) & FileAttributes.ReparsePoint) != 0) throw new IOException("配套文件变为链接");
                 using var input = new FileStream(from, FileMode.Open, FileAccess.Read, FileShare.Read);
                 using var output = new FileStream(Path.Combine(destination, f.File), FileMode.CreateNew, FileAccess.ReadWrite, FileShare.None);
@@ -136,13 +138,13 @@ static class NativeJobs
         // Only fixed names from the latest conversion are retained, never the working copy.
         void Preserve(string failure, string state, bool? unchanged)
         {
-            var dir = new[] { Folder, Path.Combine(Folder, "edit"), Path.Combine(Folder,"conversion") }.FirstOrDefault(d => File.Exists(Path.Combine(d, "build.json")));
-            if (dir == null && plan == null && artifacts is not ("build" or "private_build" or "validate")) return;
+            var dir = new[] { Folder, Path.Combine(Folder, "edit"), Path.Combine(Folder,"conversion") }.FirstOrDefault(d => File.Exists(Path.Combine(d, "build.json")) || File.Exists(Path.Combine(d,"output.txt")));
+            if (dir == null && plan == null && pack == null && artifacts is not ("build" or "private_build" or "validate")) return;
             var root = Path.Combine(Path.GetDirectoryName(Root)!, "Failures", Id);
             if (Directory.Exists(root)) throw new IOException("诊断目录冲突");
             Directory.CreateDirectory(root);
             var images = new List<object>();
-            foreach (var name in Enumerable.Range(0, 12).Select(i => $"output-{i:D2}.png").Prepend("editor.png").Prepend("build.json"))
+            foreach (var name in Enumerable.Range(0, 12).Select(i => $"output-{i:D2}.png").Prepend("editor.png").Prepend("build.json").Prepend("output.txt"))
             {
                 if (dir == null) break;
                 var from = Path.Combine(dir, name);
@@ -154,7 +156,7 @@ static class NativeJobs
                 using var stream = File.OpenRead(target);
                 images.Add(new { file = name, sha256 = Convert.ToHexString(SHA256.HashData(stream)) });
             }
-            var data = dir == null ? null : JsonNode.Parse(File.ReadAllText(Path.Combine(root, "build.json")))!.AsObject();
+            var data = dir == null || !File.Exists(Path.Combine(root,"build.json")) ? null : JsonNode.Parse(File.ReadAllText(Path.Combine(root, "build.json")))!.AsObject();
             var manifest = Path.Combine(root, "failure.json");
             File.WriteAllText(manifest, JsonSerializer.Serialize(new
             {
@@ -228,20 +230,32 @@ static class NativeJobs
                     lock (Gate) Phase = "cold_reopen";
                 }
                 JsonObject? buildReport=null;
-                if (artifacts=="validate")
+                Snapshot? saved=null;
+                if (pack!=null)
+                {
+                    Directory.CreateDirectory(Path.Combine(Folder,"before"));
+                    await ExecuteWorker(entry,ct,"private_all","before");
+                    using(var locked=pack.Prepare(Folder))
+                        await ExecuteWorker(entry,ct,"private_seed","edit");
+                    saved=pack.Saved(Folder,entry);
+                    lock(Gate) Phase="cold_reopen";
+                }
+                if (artifacts=="validate" || pack!=null)
                 {
                     string separate=Path.Combine(Folder,"conversion");
                     Directory.CreateDirectory(separate);
                     var copy=Path.Combine(Folder,"buildcopy");
-                    Copy(copy,ct);
+                    Copy(copy,ct,saved);
                     await ExecuteWorker(Path.Combine(copy,Path.GetFileName(source.PathName)),ct,"private_build","conversion");
                     buildReport=JsonNode.Parse(await File.ReadAllTextAsync(Path.Combine(separate,"report.json"),ct))!.AsObject();
                     if (buildReport["closed"]?.GetValue<bool>()!=true || buildReport["isolation"]?.ToString()!="private_station" ||
                         buildReport["uiRestrictions"]?.GetValue<int>()!=0x46 || buildReport["nativeBuild"]?.ToString() is not ("passed" or "failed"))
                         throw new IOException("独立转换记录不完整");
                     Directory.Delete(copy,true);
+                    if(pack!=null && buildReport["nativeBuild"]?.ToString()!="passed")
+                        throw new IOException("重开转换失败，请按原厂明细修订 ST 并重新预览");
                 }
-                await ExecuteWorker(entry, ct, artifacts=="validate" ? "private_all" : plan == null ? artifacts : "verify", "");
+                await ExecuteWorker(entry, ct, artifacts=="validate" || pack!=null ? "private_all" : plan == null ? artifacts : "verify", "");
                 report = JsonNode.Parse(await File.ReadAllTextAsync(Path.Combine(Folder, "report.json"), ct))!.AsObject();
                 if (report["closed"]?.GetValue<bool>() != true || report["nodeCount"]!.GetValue<int>() != report["nodes"]!.AsArray().Count)
                     throw new IOException("副本未正常关闭或树节点数量不一致");
@@ -255,6 +269,7 @@ static class NativeJobs
                     report["artifacts"]="validate";
                     report["conversionPid"]=buildReport["pid"]?.DeepClone();
                     report["conversionDesktop"]=buildReport["desktop"]?.DeepClone();
+                    PairEvidence.Check(report, Folder, creating: true);
                 }
                 ct.ThrowIfCancellationRequested();
                 state = "completed";
@@ -263,7 +278,7 @@ static class NativeJobs
             catch (Exception e) { error = e.Message; }
             try
             {
-                if (plan == null && owned && Directory.Exists(privateRoot)) Directory.Delete(privateRoot, true);
+                if (pack == null && plan == null && owned && Directory.Exists(privateRoot)) Directory.Delete(privateRoot, true);
                 unchanged = Snapshot.Load(source.PathName).Fingerprint == source.Fingerprint;
                 if (!unchanged.Value) throw new IOException("源工程已变化，结果作废");
                 if (ct.IsCancellationRequested) state = Cancel.IsCancellationRequested ? "cancelled" : "timed_out";
@@ -274,9 +289,9 @@ static class NativeJobs
                     report["jobId"] = Id;
                     report["files"] = JsonSerializer.SerializeToNode(source.Files, Json);
                     report["capturedUtc"] = DateTimeOffset.UtcNow;
-                    report["coverage"] = artifacts is "all" or "validate" or "private_all" or "audit" or "change" ? "tree_and_mnemonics" : "editor_tree_only";
+                    report["coverage"] = artifacts is "generate" or "all" or "validate" or "private_all" or "audit" or "change" ? "tree_and_mnemonics" : "editor_tree_only";
                     if (report["uiRestrictions"]?.GetValue<int>() != 0x46) throw new IOException("缺少剪贴板隔离证据");
-                    if (artifacts is "all" or "validate" or "private_all" or "audit" or "change")
+                    if (artifacts is "generate" or "all" or "validate" or "private_all" or "audit" or "change")
                     {
                         if (report["mnemonicExport"]?.GetValue<string>() != "confirmed") throw new IOException("未确认导出");
                         var nodes = report["nodes"]!.Deserialize<List<EditorProbe.Node>>(Json)!;
@@ -293,6 +308,12 @@ static class NativeJobs
                         if (Snapshot.Load(source.PathName).Fingerprint != source.Fingerprint) { unchanged = false; throw new IOException("原工程指纹发生变化"); }
                         ct.ThrowIfCancellationRequested();
                         Directory.Move(privateRoot, Path.Combine(Folder, "verified"));
+                    }
+                    if(pack!=null)
+                    {
+                        report["change"]=pack.Verify(Folder,report,inventory!,Path.Combine(privateRoot,Path.GetFileName(source.PathName)));
+                        ct.ThrowIfCancellationRequested();
+                        Directory.Move(privateRoot,Path.Combine(Folder,"verified"));
                     }
                     report["cachedTreeHints"] = source.Items.Count(i => i.Kind == "tree_hint");
                     if (ct.IsCancellationRequested) throw new OperationCanceledException(ct);
@@ -348,7 +369,7 @@ static class NativeJobs
             return Mnemonic.Read(Path.Combine(r.Folder, "mnemonic"), file, offset, limit);
         }
     }
-    public static object Start(Snapshot source, int seconds, string artifacts, Change? plan = null)
+    public static object Start(Snapshot source, int seconds, string artifacts, Change? plan = null, ProjectPlan? pack = null)
     {
         if (!OperatingSystem.IsWindows() || !File.Exists(EditorProbe.Exe)) throw new IOException("未找到 KV STUDIO 12G");
         if (source.Ext != ".kpr" || source.Cpu == null || !source.Cpu.StartsWith("KV-X") || source.Missing.Count > 0 ||
@@ -358,7 +379,7 @@ static class NativeJobs
         {
             if (Runs.Values.Any(r => r.State == "running")) throw new IOException("已有隔离任务正在执行");
             if (Runs.Count >= 16) Runs.Remove(Runs.Keys.First());
-            var run = new Run(source, seconds, artifacts, plan);
+            var run = new Run(source, seconds, artifacts, plan, pack);
             Runs.Add(run.Id, run);
             run.Work = Task.Run(run.Execute);
             return run.Result();
@@ -392,7 +413,7 @@ static class NativeJobs
         Environment.SetEnvironmentVariable("DOTNET_ROOT", null);
         var artifacts = payload["artifacts"]!.GetValue<string>();
         var stage = payload["stage"]!.GetValue<string>();
-        if (conversion || stage == "edit" && artifacts == "import" || stage == "before" && artifacts == "audit") folder = Path.Combine(folder, stage);
+        if (conversion || stage == "edit" && artifacts is ("import" or "private_seed") || stage == "before" && artifacts is ("audit" or "private_all")) folder = Path.Combine(folder, stage);
         else if (stage != "" || artifacts is not ("tree" or "screenshot" or "all" or "audit" or "build" or "private_build" or "private_all" or "verify")) return 2;
         if (PrivateOnly && !IsPrivate(artifacts)) return 2;
         return EditorProbe.Run(file, payload["cpu"]!.GetValue<string>(), folder, artifacts, payload["replaceCount"]?.GetValue<int>() ?? 0);

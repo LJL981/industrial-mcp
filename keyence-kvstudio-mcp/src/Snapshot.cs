@@ -46,14 +46,17 @@ sealed partial class Snapshot
     public bool CacheHit;
     static string RuntimeKey() => typeof(Snapshot).Assembly.ManifestModule.ModuleVersionId + "|" + (File.Exists(EditorProbe.Exe) ? File.GetLastWriteTimeUtc(EditorProbe.Exe).Ticks : 0);
     static string? cachedRuntime;
-    public static Snapshot Load(string path, bool manifest = false)
+    public static Snapshot Load(string path, bool manifest = false) => LoadCore(path,manifest,"tree.json");
+    public static Snapshot Output(string folder) => LoadCore(Path.Combine(folder,"output.txt"),true,"output.txt");
+    public static Snapshot Conversion(string folder) => LoadCore(Path.Combine(folder,"conversion","report.json"),true,"report.json");
+    static Snapshot LoadCore(string path, bool manifest, string expected)
     {
         if (!Path.IsPathFullyQualified(path) || path.StartsWith(@"\\") || path.StartsWith("//") ||
             path.Skip(2).Contains(':')) throw new ArgumentException("请指定本地文件绝对路径");
         var s = new Snapshot { PathName = Path.GetFullPath(path) };
         if (OperatingSystem.IsWindows() && new DriveInfo(Path.GetPathRoot(s.PathName)!).DriveType == DriveType.Network)
             throw new ArgumentException("请使用本地工程副本");
-        if (manifest && !Path.GetFileName(s.PathName).Equals("tree.json", StringComparison.OrdinalIgnoreCase)) throw new ArgumentException("只支持 tree.json 清单");
+        if (manifest && !Path.GetFileName(s.PathName).Equals(expected, StringComparison.OrdinalIgnoreCase)) throw new ArgumentException("只支持 tree.json 清单");
         if (!manifest && s.Ext is not (".kpr" or ".mnm" or ".xml" or ".st" or ".tsv" or ".txt"))
             throw new ArgumentException("仅支持 .kpr、.mnm、.st、IEC .xml 和九列 .tsv/.txt");
         var inputs = Inputs(s.PathName).ToArray();
@@ -77,7 +80,7 @@ sealed partial class Snapshot
                     throw new IOException("不跟随工程文件链接");
                 var h = new FileStream(name, FileMode.Open, FileAccess.Read, FileShare.Read);
                 streams.Add(h);
-                if (h.Length > 128L * 1024 * 1024 || (s.Ext != ".kpr" && h.Length > (s.Ext == ".txt" ? 64 : s.Ext == ".mnm" ? 16 : 8) * 1024 * 1024))
+                if ((manifest && h.Length > 8388608) || h.Length > 128L * 1024 * 1024 || (s.Ext != ".kpr" && h.Length > (s.Ext == ".txt" ? 64 : s.Ext == ".mnm" ? 16 : 8) * 1024 * 1024))
                     throw new IOException("文件超过读取上限");
                 var n = Path.GetFileName(name);
                 byte[] hash;
@@ -94,12 +97,12 @@ sealed partial class Snapshot
             var key = s.PathName.ToUpperInvariant() + "\n" + string.Join("\n", s.Files.Select(e => e.File + "|" + e.Sha256));
             s.Fingerprint = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(key)));
             var main = buffers[Path.GetFileName(s.PathName)];
-            bool table = s.Ext is ".tsv" or ".txt";
+            bool table = !manifest && s.Ext is (".tsv" or ".txt");
             if (table) lock (CacheLock)
             {
                 if (lastTable?.Fingerprint == s.Fingerprint && cachedRuntime == RuntimeKey())
                 {
-                    s.Items = lastTable.Items; s.Warnings = lastTable.Warnings; s.Unread = lastTable.Unread; s.CacheHit = true;
+                    s.KvRows = lastTable.KvRows; s.Items = lastTable.Items; s.Warnings = lastTable.Warnings; s.Unread = lastTable.Unread; s.CacheHit = true;
                     return s;
                 }
             }

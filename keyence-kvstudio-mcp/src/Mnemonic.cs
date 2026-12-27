@@ -75,7 +75,20 @@ static class Mnemonic
         {
             Expand(bar.FindAll(TreeScope.Children, Condition.TrueCondition).Cast<AutomationElement>()
                 .Single(x => x.Current.Name == "文件(F)" && x.Current.ProcessId == pid));
-            Expand(Popup(pid, "助记符列表(R)", "保存项目(S)"));
+            var list = Popup(pid, "助记符列表(R)", "保存项目(S)");
+            if (!Win.PrivateStation) Expand(list);
+            else
+            {
+                // Only address the verified private File menu, never send global input.
+                var menu = TreeWalker.ControlViewWalker.GetParent(list);
+                var h = (nint)menu.Current.NativeWindowHandle;
+                if (menu.Current.ProcessId != pid || !Win.Windows(pid).Contains(h) || !Win.Visible(h) ||
+                    !Win.Text(h,true).StartsWith("WindowsForms10.Window.20808") ||
+                    !list.TryGetCurrentPattern(ExpandCollapsePattern.Pattern, out _) ||
+                    Items(h).Count(x => x.Current.Name.Contains("(R)",StringComparison.OrdinalIgnoreCase)) != 1 ||
+                    !Win.PostMessage(h, 0x102, 'r', 1))
+                    throw new IOException("未确认任务专用助记符子菜单");
+            }
             return (InvokePattern)Popup(pid, "保存(S)...", "读取(R)...").GetCurrentPattern(InvokePattern.Pattern);
         }
         // If the editor dismissed the popup during startup, re-resolve it once.
