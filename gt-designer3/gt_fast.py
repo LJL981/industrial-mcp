@@ -27,7 +27,7 @@ class Timing:
 
 @contextmanager
 def session(temp, screen):
-    window = gt.open_private(temp,screen,report_ready=Path(temp).suffix.lower()=='.gtx')
+    window = gt.open_private(temp,screen,report_ready=Path(temp).suffix.lower() in ('.gtx','.gty'))
     try:
         yield window
     except BaseException as original:
@@ -43,9 +43,10 @@ def session(temp, screen):
 def reports(w, folder, timer, stage):
     folder.mkdir()
     csv = folder/'objects.csv'
-    _, items = gt._export_open(w, csv, 'objects', w.series, batch=w.series==2000)
+    fast = w.series==2000 or (w.series==3000 and stage in ("before","after"))
+    _, items = gt._export_open(w, csv, 'objects', w.series, batch=fast)
     timer.mark(stage+'_export')
-    report,errors,warnings,_,_ = gt._check_open(w,folder,batch=w.series==2000)
+    report,errors,warnings,_,_ = gt._check_open(w,folder,batch=fast)
     timer.mark(stage+'_check')
     return items, dict(objects=len(items),screens=len({i['screen'] for i in items}),
                        errors=errors,warnings=warnings), csv, report

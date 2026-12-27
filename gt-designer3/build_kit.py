@@ -6,12 +6,29 @@ import sys
 
 ROOT = Path(__file__).resolve().parent
 BASE = "GT-Designer3-MCP_0.6.5-rc1_Windows-x64"
-VERSION = "0.9.0"
+VERSION = "0.9.27"
 TARGET = f"GT-Designer3-MCP_{VERSION}_Windows-x64"
 BASE_SHA = "215c01a5156a3115315361f7e0f0c59b424185074e5d09e6a5f4044e7d4ac9a9"
-EXTRA = """gt_compact.py gt_context.py gt_profiles.py configure_gt.py Configure.ps1
-test_profiles.py build_kit.py V0.7-PLAN.md V0.8-PLAN.md gt_diagnostics.py
-test_stability.py Upgrade.ps1 Uninstall.ps1 BLIND-TEST.md gt_analysis.py test_analysis.py V0.8.1-PLAN.md gt_display.py gt_palette.py test_v083.py V0.8.3-PLAN.md test_v084.py V0.8.4-PLAN.md test_v090.py V0.9.0-PLAN.md MANUAL-0.9.0.md""".split()
+EXTRA = """samples/Sample3000Visible.GTY configure_gt.py Configure.ps1 Install.cmd Upgrade.ps1 Uninstall.ps1 build_kit.py
+test_profiles.py test_stability.py test_analysis.py test_v083.py test_v084.py
+BLIND-TEST.md V0.7-PLAN.md V0.8-PLAN.md V0.8.1-PLAN.md V0.8.3-PLAN.md V0.8.4-PLAN.md
+V0.9.0-PLAN.md""".split()
+for version in ("0.9.1", "0.9.2", "0.9.3", "0.9.4", "0.9.5", "0.9.12", "0.9.20", VERSION):
+    EXTRA.extend([f"MANUAL-{version}.md", f"V{version}-PLAN.md"])
+
+MODULES = {"gt_"+name+".py" for name in """analysis background batch checks clearance compact context
+diagnostics display environment fast gty identity inplace manifest page_editor palette patch_native patch
+preflight prepared profiles project_data recent response text_metrics verification""".split()}
+MODULES.update(f"test_v09{i}.py" for i in (*range(6),*range(12,28)))
+
+
+def modules(root):
+    """Root-level GT modules and version tests only. Never recurse into user data."""
+    for item in sorted(root.iterdir()):
+        if item.name in MODULES:
+            if item.is_symlink() or not item.is_file():
+                raise ValueError(f"Unexpected package module: {item.name}")
+            yield item.name
 
 
 def build(base, out):
@@ -29,7 +46,11 @@ def build(base, out):
                 files[name] = (ROOT/name).read_bytes()
         if files["requirements.txt"] != z.read(BASE+"/requirements.txt"):
             raise ValueError("Dependency list changed. Rebuild the offline wheel set.")
-    for name in EXTRA:
+    included = set(modules(ROOT))
+    missing = MODULES - included
+    if missing:
+        raise ValueError(f"Missing package sources: {sorted(missing)}")
+    for name in [*EXTRA, *sorted(included)]:
         files[name] = (ROOT/name).read_bytes()
     files["SHA256SUMS"] = "".join(f"{sha256(data).hexdigest()}  {name}\n"
                                   for name,data in sorted(files.items())).encode()

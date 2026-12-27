@@ -7,7 +7,7 @@ import win32gui as gui
 import win32con as wc
 import win32process
 import active_gt
-from gt_background import require_private
+from gt_background import EditorStartTimeout, require_private
 import subprocess
 import re
 from native_gt import APP
@@ -43,7 +43,7 @@ def shown(hwnd):
 def children(hwnd,cls):
     result=[]
     def inspect(h,_):
-        if shown(h) and gui.GetClassName(h)==cls:
+        if gui.GetClassName(h)==cls and shown(h):
             result.append(h)
         return True
     gui.EnumChildWindows(hwnd,inspect,None)
@@ -93,13 +93,32 @@ def canvas(hwnd,screen):
     return only(children(frame,'AfxFrameOrView140u')+children(frame,'AfxFrameOrView90u'))
 
 
-def pause_until(check,seconds=4,*,interval=.12):
+def pause_until(check,seconds=4,*,interval=.12,start_phase=None):
     end=time.monotonic()+seconds
     while time.monotonic()<end:
         v=check()
         if v:return v
         time.sleep(interval)
+    if start_phase:
+        raise EditorStartTimeout(start_phase)
     raise RuntimeError('未收到编辑器预期反馈')
+
+
+def _wait_saved(path, old):
+    """Require the new non-empty file to settle before checking ownership again."""
+    last=None
+    def stable():
+        nonlocal last
+        try:
+            st=path.stat()
+        except FileNotFoundError:
+            last=None
+            return False
+        current=(st.st_mtime_ns,st.st_size)
+        ready=current==last and st.st_mtime_ns!=old and st.st_size>0
+        last=current
+        return ready
+    pause_until(stable,20,interval=.09)
 
 
 class EditWindow:
@@ -130,7 +149,16 @@ class EditWindow:
             raise RuntimeError('编辑器进程不匹配')
         gui.PostMessage(target,msg,a,b)
 
-    def pick(self,rect,zoom):
+    def send_command(self,target,command,control=0):
+        """Wait for a non-modal command's handler, never send across editor PIDs."""
+        require_private()
+        if any(h and win32process.GetWindowThreadProcessId(h)[1]!=self.pid for h in (target,control)):
+            raise RuntimeError('编辑器进程不匹配')
+        ok,_=gui.SendMessageTimeout(target,wc.WM_COMMAND,command,control,wc.SMTO_ABORTIFHUNG,10000)
+        if not ok:
+            raise RuntimeError('未确认编辑器命令完成')
+
+    def pick(self,rect,zoom,*,readers=None):
         view=self.guard()
         x,y,w,h=rect
         point=(round((x+w/2+18)*zoom/100),round((y+h/2+18)*zoom/100))
@@ -141,7 +169,14 @@ class EditWindow:
             raise RuntimeError('目标画布已变化')
         expected = tuple(map(str,rect))
         controls = fields(self.h)
+        if readers is not None:
+            owner=win32process.GetWindowThreadProcessId(view)
+            if (owner[1]!=self.pid or len(set(controls))!=4 or
+                any(win32process.GetWindowThreadProcessId(h)!=owner for h in controls)):
+                raise RuntimeError('画布与坐标栏所属线程不一致')
         def selected():
+            if readers is not None:
+                return tuple(readers.map(readtext,controls))
             return tuple(readtext(h) for h in controls)
         # Designer checks the global pointer for mouse hit testing. Its native
         # Tab traversal operates on the target canvas even without input focus.
@@ -149,6 +184,13 @@ class EditWindow:
         previous = selected()
         if previous == expected:
             return list(previous)
+        if self.series==3000:
+            # Editing a GTY toolbar field can leave Tab traversal on the field.
+            # Return to a confirmed empty selection before searching the canvas.
+            from gt_batch import _key
+            _key(self,view,wc.VK_ESCAPE,0x10001)
+            pause_until(lambda:selected()==("","","",""),2,interval=.035)
+            previous=selected()
         deadline = time.monotonic()+18
         for step in range(512):
             if time.monotonic()>deadline:
@@ -157,7 +199,7 @@ class EditWindow:
             self.post(view,wc.WM_KEYUP,wc.VK_TAB,0xc00f0001)
             end = time.monotonic()+.14
             while True:
-                time.sleep(.012)
+                time.sleep(.055 if self.series==3000 else .012)
                 current = selected()
                 if current!=previous or time.monotonic()>end:break
             if current==expected:
@@ -215,10 +257,13 @@ class EditWindow:
         old=self.path.stat().st_mtime_ns
         self.post(self.h,wc.WM_COMMAND,0x2D7,0)  # GOT2000 1.410, Satellite accelerator table 1143, Ctrl+S
         try:
-            pause_until(lambda:self.path.exists() and self.path.stat().st_mtime_ns!=old,20)
+            if self.series in (2000,3000):
+                _wait_saved(self.path,old)
+            else:
+                pause_until(lambda:self.path.exists() and self.path.stat().st_mtime_ns!=old,20)
+                time.sleep(.6)
         except RuntimeError as exc:
             raise RuntimeError('未收到副本保存确认') from exc
-        time.sleep(.6)
         self.guard()
 
     def close(self):
@@ -257,7 +302,7 @@ def open_private(path,screen,*,report_ready=False):
                         and re.match(r'^[BW]-\d+:',active_gt.current_page(h))):
                     return pid
             except RuntimeError:pass
-    pid=pause_until(find,30)
+    pid=pause_until(find,30,start_phase="window")
     if report_ready and series==2000:
         # The initial MDI title may precede the docking panes. Wait for the
         # current editor's empty check panel, required by the report workflow.
@@ -266,7 +311,12 @@ def open_private(path,screen,*,report_ready=False):
             cp=check_panel(h)
             return (gui.IsWindowEnabled(h) and set(cp)=={24744,24753,24746}
                     and readtext(cp[24746])=='-' and active_gt.current_page(h))
-        pause_until(ready,8,interval=.06)
+        pause_until(ready,8,interval=.06,start_phase="report_panel")
+    elif report_ready and series==3000:
+        def ready_3000():
+            h=main_window(pid)
+            return gui.IsWindowEnabled(h) and active_gt.current_page(h) and len(fields(h))==4
+        pause_until(ready_3000,8,interval=.06,start_phase="report_panel")
     else:
         time.sleep(1.2)
     main=main_window(pid)
@@ -330,7 +380,13 @@ def dialog(pid,title):
 
 
 def child(h,cls,ident):
-    return only([e for e in children(h,cls) if gui.GetDlgCtrlID(e)==ident])
+    found=[]
+    def inspect(e,_):
+        if gui.GetDlgCtrlID(e)==ident and gui.GetClassName(e)==cls and shown(e):
+            found.append(e)
+        return True
+    gui.EnumChildWindows(h,inspect,None)
+    return only(found)
 
 
 def set_edit(h,value):
@@ -530,7 +586,7 @@ def save_export(pid,dest):
     dest=Path(dest).resolve()
     if dest.suffix.lower()!='.csv' or dest.exists():raise ValueError('需要新的 CSV')
     try:
-        h=pause_until(lambda:dialog(pid,'另存为'),10)
+        h=pause_until(lambda:dialog(pid,'另存为'),10,interval=.035)
     except RuntimeError as exc:
         state=[]
         def scan(hwnd,_):
@@ -549,7 +605,7 @@ def save_export(pid,dest):
     ok=child(h,'Button',1)
     if '保存' not in readtext(ok):raise ValueError('窗口不符')
     gui.PostMessage(ok,wc.BM_CLICK,0,0)
-    pause_until(lambda:not gui.IsWindow(h) and dest.exists() and dest.stat().st_size>0,20)
+    pause_until(lambda:not gui.IsWindow(h) and dest.exists() and dest.stat().st_size>0,20,interval=.035)
 
 
 def check_options(w,cp,command):
@@ -560,44 +616,58 @@ def check_options(w,cp,command):
         menu=gui.FindWindow('#32768',None)
         if menu and win32process.GetWindowThreadProcessId(menu)[1]==w.pid:
             return menu
-    menu=pause_until(popup)
+    menu=pause_until(popup,interval=.035)
     hm=gui.SendMessage(menu,0x1e1,0,0)
     if [gui.GetMenuItemID(hm,i) for i in range(gui.GetMenuItemCount(hm))]!=[24748,24749]:
         raise RuntimeError('检查选项菜单不匹配')
     w.post(menu,wc.WM_CHAR,ord(command),1)
 
 
-def all_screens(w,cp):
-    h=pause_until(lambda:dialog(w.pid,'检查项目设置'))
+def all_screens(w,cp,*,batch=False):
+    interval=.035 if batch else .12
+    h=pause_until(lambda:dialog(w.pid,'检查项目设置'),interval=interval)
     combo=child(h,'ComboBox',24766)
     gui.SendMessage(combo,wc.CB_SETCURSEL,0,0)
-    w.post(h,wc.WM_COMMAND,win32api.MAKELONG(24766,wc.CBN_SELCHANGE),combo)
-    time.sleep(.15)
+    if batch:
+        w.send_command(h,win32api.MAKELONG(24766,wc.CBN_SELCHANGE),combo)
+    else:
+        w.post(h,wc.WM_COMMAND,win32api.MAKELONG(24766,wc.CBN_SELCHANGE),combo)
+        time.sleep(.15)
     if readtext(combo)!='全部画面':
         raise ValueError('检查范围不匹配')
     w.post(child(h,'Button',24763),wc.BM_CLICK,0,0)
     time.sleep(.1)
-    confirm_dialog(h)
+    if batch:
+        ok=child(h,'Button',1)
+        if readtext(ok)!='确定' or not gui.IsWindowEnabled(ok):
+            raise RuntimeError('对话框按钮不匹配')
+        w.post(ok,wc.BM_CLICK,0,0)
+        pause_until(lambda:not gui.IsWindow(h) and gui.IsWindowEnabled(w.h)
+                    and gui.IsWindowEnabled(cp[24744]),6,interval=interval)
+    else:
+        confirm_dialog(h)
     w.post(cp[24744],wc.BM_CLICK,0,0)
     def result():
         if readtext(cp[24753])=='全部画面' and '警告' in readtext(cp[24746]):
             return readtext(cp[24746])
-    return pause_until(result,30)
+    return pause_until(result,30,interval=interval)
 
 
 def close_after_check(w):
     w.guard()
     w.post(w.h,wc.WM_CLOSE,0,0)
+    dismissed=None
     def closed():
+        nonlocal dismissed
         if not gui.IsWindow(w.h):return True
         d=dialog(w.pid,f'MELSOFT GT Designer3 (GOT{w.series})')
-        if d and '保存当前' in readtext(child(d,'Static',24426)) and Path(readtext(child(d,'Edit',6264)))==w.path:
+        if d and d!=dismissed and '保存当前' in readtext(child(d,'Static',24426)) and Path(readtext(child(d,'Edit',6264)))==w.path:
             no=child(d,'Button',7504)
             if '否' in readtext(no):
                 w.post(no,wc.BM_CLICK,0,0)
-                time.sleep(.45)
+                dismissed=d
         return False
-    pause_until(closed,12)
+    pause_until(closed,12,interval=.04)
     w.wait_closed()
 
 
@@ -655,7 +725,7 @@ def _check_open(w,folder,*,batch=False):
     elif not cp or readtext(cp[24746])!='-':
         raise RuntimeError('数据检查面板缺失或已有历史结果')
     check_options(w,cp,'s')
-    status=all_screens(w,cp)
+    status=all_screens(w,cp,batch=batch)
     for attempt in range(4):
         if batch and not attempt:
             # Require the final counters to stabilize, then still check the
@@ -741,14 +811,14 @@ def request_export(w,cp):
         menu=gui.FindWindow('#32768',None)
         if menu and win32process.GetWindowThreadProcessId(menu)[1]==w.pid:
             return menu
-    menu=pause_until(popup,10)
+    menu=pause_until(popup,10,interval=.035)
     hm=gui.SendMessage(menu,0x1e1,0,0)
     if gui.GetMenuItemID(hm,gui.GetMenuItemCount(hm)-1)!=40105:
         raise RuntimeError('未找到数据浏览器导出菜单')
     w.post(menu,wc.WM_CHAR,ord('x'),1)
 
 
-def profile(w,cp,name):
+def profile(w,cp,name,*,batch=False):
     parent=gui.GetParent(cp[1004])
     combo=gui.GetDlgItem(parent,24998)
     prev=readtext(combo)
@@ -756,8 +826,13 @@ def profile(w,cp,name):
     index=gui.SendMessage(combo,wc.CB_FINDSTRINGEXACT,-1,name)
     if index<0:raise ValueError(f'请先在 GOT3000 数据浏览器中创建或恢复显示设置 {name}')
     gui.SendMessage(combo,wc.CB_SETCURSEL,index,0)
-    w.post(parent,wc.WM_COMMAND,win32api.MAKELONG(24998,wc.CBN_SELCHANGE),combo)
-    time.sleep(.65)
+    if batch:
+        w.send_command(parent,win32api.MAKELONG(24998,wc.CBN_SELCHANGE),combo)
+        pause_until(lambda: readtext(combo)==name and gui.IsWindowEnabled(w.h)
+                    and gui.IsWindowEnabled(cp[1004]),8,interval=.035)
+    else:
+        w.post(parent,wc.WM_COMMAND,win32api.MAKELONG(24998,wc.CBN_SELCHANGE),combo)
+        time.sleep(.65)
     if readtext(combo)!=name:raise RuntimeError('显示设置切换失败')
     return prev
 
@@ -775,7 +850,7 @@ def _export_open(w,report,mode,series,*,batch=False):
                 if controls and (not batch or shown(controls[1004])):
                     return controls
             cp=pause_until(visible_browser,12)
-        if series==3000:prev=profile(w,cp,'Screen' if mode=='screens' else 'MCP_All')
+        if series==3000:prev=profile(w,cp,'Screen' if mode=='screens' else 'MCP_All',batch=batch)
         if readtext(cp[1012])!='全部画面' or readtext(cp[1003]):
             raise ValueError('数据浏览器需设为全部画面且无筛选')
         if batch:
@@ -792,7 +867,7 @@ def _export_open(w,report,mode,series,*,batch=False):
                     and gui.IsWindowEnabled(cp[1005]) and gui.IsWindowEnabled(w.h))
                 previous=count
                 return ok
-            pause_until(finished,40)
+            pause_until(finished,40,interval=.04)
         else:
             w.post(cp[1004],wc.BM_CLICK,0,0)
             pause_until(lambda:readtext(cp[1008]).strip().isdecimal(),40)
@@ -812,7 +887,7 @@ def _export_open(w,report,mode,series,*,batch=False):
         if len(items)!=int(readtext(cp[1008])) or len(items)>=10000 or '全部画面' not in str(rows[2]):
             raise ValueError('结果可能截断或字段不全，请检查显示上限和全选字段设置')
     finally:
-        if prev and gui.IsWindowEnabled(w.h):profile(w,cp,prev)
+        if prev and gui.IsWindowEnabled(w.h):profile(w,cp,prev,batch=batch)
     return rows,items
 
 

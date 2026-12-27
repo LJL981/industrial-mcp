@@ -22,7 +22,7 @@ import win32job as job
 import win32process as proc
 import win32service as ws
 
-VERSION = '0.9.0'
+VERSION = '0.9.27'
 HERE = Path(__file__).resolve()
 TIMEOUT = 180
 JOB_LOCK = r'Local\GTDesigner3_MCP_061'
@@ -33,6 +33,24 @@ STATION_TASKS = frozenset({'gt_gtx_comments','gt_gtx_compare','gt_gtx_edit','gt_
 UI_LIMITS = (job.JOB_OBJECT_UILIMIT_READCLIPBOARD | job.JOB_OBJECT_UILIMIT_WRITECLIPBOARD |
              job.JOB_OBJECT_UILIMIT_DESKTOP)
 
+
+class BackgroundBusy(RuntimeError):
+    """The worker did not acquire the semaphore and never dispatched a job."""
+
+
+class EditorStartTimeout(TimeoutError):
+    """Only the two startup waits may signal this error, never editing or saving."""
+    phases = {"window": "工程窗口", "report_panel": "检查面板"}
+
+    def __init__(self, phase):
+        self.editor_start_phase = phase
+        super().__init__(f"隔离编辑器启动超时，未等到{self.phases[phase]}就绪")
+
+
+class IsolationCleanupError(RuntimeError):
+    def __init__(self, count):
+        self.remaining = count
+        super().__init__(f"隔离任务仍报告 {count} 个进程未退出，停止发布和恢复")
 
 
 def location():
@@ -110,12 +128,31 @@ def _worker(folder, tag):
         from pydantic import validate_call
         from server import _handlers
         call = json.loads((folder/'in.json').read_text('utf8'))
-        action = _handlers[call['tool']]
-        require_private(clipboard=call['tool'] in STATION_TASKS)
+        if call['tool']=='gt_gty_patch':
+            from gt_gty import apply as action
+        else:
+            action = _handlers[call['tool']]
+        if call.get("editing") and call["tool"]=="gt_gtx_patch":
+            from gt_inplace import edit as action
+        else:
+            require_private(clipboard=call['tool'] in STATION_TASKS)
         result = validate_call(action)(**call['params'])
         (folder/'out.json').write_text(json.dumps({'result':result},ensure_ascii=False),encoding='utf8')
     finally:
         win32gui.DestroyWindow(anchor)
+
+
+def _drain_job(handle):
+    """Check only processes in this private job, never a user's editor."""
+    def active():
+        return job.QueryInformationJobObject(handle, job.JobObjectBasicAccountingInformation)["ActiveProcesses"]
+    if active():
+        job.TerminateJobObject(handle, 1)
+        deadline = time.monotonic() + 3
+        while count := active():
+            if time.monotonic() >= deadline:
+                raise IsolationCleanupError(count)
+            time.sleep(.04)
 
 
 @contextmanager
@@ -151,13 +188,7 @@ def _job(folder, station):
     finally:
         # Wait for private file locks to drain before removing the staging area.
         try:
-            accounting=job.JobObjectBasicAccountingInformation
-            if job.QueryInformationJobObject(handle,accounting)['ActiveProcesses']:
-                job.TerminateJobObject(handle,1)
-                deadline=time.monotonic()+3
-                while job.QueryInformationJobObject(handle,accounting)['ActiveProcesses']:
-                    if time.monotonic()>deadline:break
-                    time.sleep(.04)
+            _drain_job(handle)
         finally:
             handle.Close()
             if desktop:
@@ -207,6 +238,25 @@ def _publish(data, temporary, final):
     temporary.rename(final)
 
 
+def register_output(result, final):
+    """Return a verified reference for either a standalone project or a directory bundle."""
+    from gt_context import Store
+    output = final / result["project"] if final.is_dir() else final
+    if final.is_dir() and output.parent != final:
+        raise ValueError("输出工程须位于发布目录")
+    result["project_file"] = str(output)
+    try:
+        info = Store().info(output)
+    except (OSError, ValueError):
+        # Publication already succeeded. Do not ask an agent to repeat a write.
+        result.update(registration_pending=True, next_tool="gt_project_info",
+                      next_args={"path": str(output)}, hint="工程文件已发布，按路径取副本标识，勿重复写入")
+        return
+    if info["sha256"] != result["sha256"]:
+        raise ValueError("已发布的副本版本发生变化，停止复核")
+    result["output_project_id"] = info["project_id"]
+
+
 async def execute(tool, params, timeout=None, progress=None, cancelled=None):
     if tool != "gt_gtx_patch":
         return await _execute(tool, params, timeout, progress, cancelled, None)
@@ -254,7 +304,9 @@ async def _execute(tool, params, timeout, progress, cancelled, trace):
         timeout = TIMEOUT
         if tool=='gt_gtx_batch_layout':
             timeout += 10+2*min(len(params.get('changes',[])),160)
-        if tool=='gt_gtx_patch':
+            if params.get("previews"):
+                timeout += 6*min(len(params.get("changes",[])),64)
+        if tool in ('gt_gtx_patch','gt_gty_patch'):
             timeout += 6*min(len(params.get("changes",[])),64)
         if tool=='gt_design_preview':
             timeout += 6*min(len(params.get('screens') or []) or 64,64)
@@ -276,9 +328,9 @@ async def _execute(tool, params, timeout, progress, cancelled, trace):
         lock = event.CreateSemaphore(None,1,1,JOB_LOCK)
         stack.callback(lock.Close)
         if event.WaitForSingleObject(lock,0)!=wc.WAIT_OBJECT_0:
-            raise RuntimeError('另一个 GT 后台任务正在运行，请等待该任务结束')
+            raise BackgroundBusy('另一个 GT 后台任务正在运行，请等待该任务结束')
         stack.callback(event.ReleaseSemaphore,lock,1)
-        if tool == "gt_gtx_patch":
+        if tool == "gt_gtx_patch" and not params.get("dry_run"):
             # Same fast rejection for legacy and compact entry points. Native verification remains mandatory.
             from gt_context import Store, key
             from gt_patch_native import prepare, PropertyChange
@@ -295,9 +347,13 @@ async def _execute(tool, params, timeout, progress, cancelled, trace):
                 if table:
                     preflight(records(table),changes[0])
             elif table:
-                prepare(records(table),changes)
+                prepare(records(table),changes,multi=params.get("in_place",False))
+            if not params.get("output"):
+                raise ValueError("正式修改须指定新输出目录")
         folder = stack.enter_context(_workspace(prefix='GTjob_'))
         final = None
+        if tool=="gt_gtx_patch" and params.get("dry_run") and params.get("output"):
+            raise ValueError("dry_run 不接受输出路径")
         if params.get('output'):
             final = Path(params['output']).resolve()
             if final.exists() or not final.parent.is_dir():
@@ -307,37 +363,69 @@ async def _execute(tool, params, timeout, progress, cancelled, trace):
             params['output'] = str(temporary)
         if trace:
             stack.enter_context(_observe(folder, trace))
-        payload = to_jsonable_python(dict(tool=tool,params=params))
-        (folder/'in.json').write_text(json.dumps(payload,ensure_ascii=False),encoding='utf8')
-        try:
-            with _job(folder,private_station) as process:
-                last_update = None
-                while event.WaitForSingleObject(process,0)==wc.WAIT_TIMEOUT:
-                    if cancelled and cancelled():
-                        raise InterruptedError('已取消隔离任务，未发布输出')
-                    if time.monotonic()-start >= timeout:
-                        raise TimeoutError(f'{tool} 超过 {timeout} 秒，已停止后台任务，未发布输出')
-                    if progress and (folder/'progress.json').exists():
-                        try:
-                            update = json.loads((folder/'progress.json').read_text('utf8'))
-                        except (OSError,ValueError):
-                            update = None
-                        if update and update!=last_update:
-                            await progress(**update)
-                            last_update = update
-                    await anyio.sleep(.06)
-                if proc.GetExitCodeProcess(process) or not (folder/'out.json').is_file():
-                    raise RuntimeError('后台任务未完成，未转到用户桌面')
-        finally:
-            _repair_recent(folder)
-        response = json.loads((folder/'out.json').read_text('utf8'))
-        if 'error' in response:
-            if trace and response.get('timeout'):
-                raise TimeoutError(response['error'])
-            raise RuntimeError(response['error'])
+        async def dispatch(folder, private_station, params, *, editing=False):
+            payload = to_jsonable_python(dict(tool=tool,params=params,editing=editing))
+            (folder/'in.json').write_text(json.dumps(payload,ensure_ascii=False),encoding='utf8')
+            try:
+                with _job(folder,private_station) as process:
+                    last_update = None
+                    while event.WaitForSingleObject(process,0)==wc.WAIT_TIMEOUT:
+                        if cancelled and cancelled():
+                            raise InterruptedError('已取消隔离任务，未发布输出')
+                        if time.monotonic()-start >= timeout:
+                            raise TimeoutError(f'{tool} 超过 {timeout} 秒，已停止后台任务，未发布输出')
+                        if progress and (folder/'progress.json').exists():
+                            try:
+                                update = json.loads((folder/'progress.json').read_text('utf8'))
+                            except (OSError,ValueError):
+                                update = None
+                            if update and update!=last_update:
+                                await progress(**update)
+                                last_update = update
+                        await anyio.sleep(.06)
+                    if proc.GetExitCodeProcess(process) or not (folder/'out.json').is_file():
+                        raise RuntimeError('后台任务未完成，未转到用户桌面')
+            finally:
+                _repair_recent(folder)
+            response = json.loads((folder/'out.json').read_text('utf8'))
+            if 'error' in response:
+                if response.get('editor_start_phase') in EditorStartTimeout.phases:
+                    raise EditorStartTimeout(response['editor_start_phase'])
+                if response.get('timeout'):
+                    raise TimeoutError(response['error'])
+                raise RuntimeError(response['error'])
+            return response['result']
+
+        inplace = tool=="gt_gtx_patch" and params.get("in_place") and not params.get("dry_run")
+        if inplace:
+            from gt_inplace import validate
+            validate(changes)
+            if params.get("allow_unrelated") and not params.get("allow_existing"):
+                raise ValueError("allow_unrelated 还需 allow_existing=true")
+            from gt_prepared import consume
+            consume(folder/"prepared",params)
+            edit_dir = folder/"edit"
+            edit_dir.mkdir()
+            args = {k:params[k] for k in ("path","expected_sha256","changes","allow_existing","allow_unrelated") if k in params}
+            trace["stage"] = "edit"
+            edited = await dispatch(edit_dir,False,args,editing=True)
+            trace["stage"] = "worker"
+            if digest((edit_dir/"candidate.GTX").read_bytes()) != edited["sha256"]:
+                raise RuntimeError("原位配色临时副本已变化")
+            (folder/"candidate.json").write_text(json.dumps(edited),"utf8")
+        if cancelled and cancelled():
+            raise InterruptedError("已取消隔离任务，未发布输出")
+        result = await dispatch(folder,private_station,params)
+        if tool=="gt_gtx_patch" and params.get("in_place") and params.get("dry_run"):
+            from gt_prepared import remember, TTL
+            try:
+                result["prepared"] = remember(folder/"prepared",params)
+            except OSError:
+                result["prepared"] = False
+            if result["prepared"]:
+                result["prepared_ttl_seconds"] = TTL
         if trace:
             trace["stage"] = "publish"
-        result = response['result']
         await anyio.lowlevel.checkpoint()
         if cancelled and cancelled():
             raise InterruptedError('已取消隔离任务，未发布输出')
@@ -345,25 +433,45 @@ async def _execute(tool, params, timeout, progress, cancelled, trace):
             expected = result.get('source_sha256') or result.get('sha256')
             if expected and digest(Path(params['path']).read_bytes()) != expected:
                 raise RuntimeError('发布前源工程已变化，未输出')
+            from gt_verification import WRITES, status
+            if tool in WRITES:
+                project = temporary / result.get("project","") if temporary.is_dir() else temporary
+                if (not result.get("source_sha256") or not project.is_file() or project.is_symlink()
+                        or (temporary.is_dir() and project.parent!=temporary)
+                        or digest(project.read_bytes())!=result.get("sha256")):
+                    raise ValueError("发布前副本文件或版本不匹配，未输出")
+                result.update(status(result),source_unchanged=True)
+                if temporary.is_dir() and result.get("project"):
+                    from gt_verification import evidence
+                    evidence(temporary,result,params.get("changes",[]))
             _publish(result,temporary,final)
-        if final and tool in ("gt_project_audit","gt_design_preview","gt_gtx_patch") and result.get("display"):
+            if tool in WRITES:
+                register_output(result, final)
+        if final and tool in ("gt_project_audit","gt_design_preview","gt_gtx_patch","gt_gtx_batch_layout","gt_gty_patch") and result.get("display"):
             # Reuse the exact object table from this isolated operation, including the cold-reopened copy.
             from gt_context import Store
             from contextlib import suppress
             with suppress(OSError, ValueError, KeyError):
                 store = Store()
-                if tool=="gt_gtx_patch":
-                    project_file, csv = final/"project.GTX", final/"after"/"objects.csv"
+                if result.get("project") and final.is_dir():
+                    project_file, csv = final/result["project"], final/"after"/"objects.csv"
                     expected = result["sha256"]
+                    original=store.info(params["path"])
+                    if original["sha256"]==result["source_sha256"]:
+                        original_csv=final/"station_source.csv"
+                        store.seed_cache(original["project_id"],original_csv if original_csv.exists() else final/"before"/"objects.csv",result["display"],origin="source_control")
                 else:
                     project_file = Path(params["path"])
                     csv = final/"audit"/"objects.csv" if tool=="gt_design_preview" else final/"objects.csv"
                     expected = result["source_sha256"]
                 if csv.is_file():
-                    info = store.info(project_file)
+                    info = (store.get(result["output_project_id"]) if result.get("output_project_id")
+                            else store.info(project_file))
                     if info["sha256"]==expected:
-                        store.seed_cache(info["project_id"],csv,result["display"])
+                        store.seed_cache(info["project_id"],csv,result["display"],origin="cold_reopen" if result.get("project") else tool)
                         result["object_cache_seeded"] = True
+        if inplace:
+            result['edit_execution']='private_desktop'
         result.update(execution='private_window_station' if private_station else 'private_desktop',elapsed_seconds=round(time.monotonic()-start,3))
         return result
 
@@ -381,5 +489,10 @@ if __name__=='__main__':
     except Exception as exc:
         import traceback
         where = ' / '.join(f.name for f in traceback.extract_tb(exc.__traceback__) if
-                           Path(f.filename).name in ('layout_gt.py','gt_batch.py','gt_page_editor.py','gt_patch.py','gt_patch_native.py','gt_fast.py'))
-        (folder/'out.json').write_text(json.dumps({'timeout':isinstance(exc,TimeoutError),'error':f'{type(exc).__name__}: {exc} {where}'.strip()},ensure_ascii=False),encoding='utf8')
+                           Path(f.filename).name in ('layout_gt.py','gt_batch.py','gt_page_editor.py','gt_patch.py','gt_patch_native.py','gt_inplace.py','gt_fast.py'))
+        failure = dict(timeout=isinstance(exc, TimeoutError), error=f'{type(exc).__name__}: {exc} {where}'.strip())
+        # The worker runs this file as __main__ while layout_gt imports gt_background.
+        phase = getattr(exc, "editor_start_phase", None)
+        if failure["timeout"] and phase in EditorStartTimeout.phases:
+            failure["editor_start_phase"] = phase
+        (folder/'out.json').write_text(json.dumps(failure,ensure_ascii=False),encoding='utf8')

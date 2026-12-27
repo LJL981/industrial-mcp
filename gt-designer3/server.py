@@ -47,6 +47,13 @@ class EngineeringMCP(FastMCP):
                 raise ToolError(f"{name} 未执行，含未声明参数 {sorted(unknown)}，缺少 {sorted(missing)}。{SCOPE}")
             try:
                 result = await super().call_tool(name, arguments)
+                from gt_response import bounded_result
+                from gt_verification import WRITES, status
+                if isinstance(result,tuple) and name in WRITES and isinstance(result[1],dict):
+                    data=result[1]
+                    if not data.get("dry_run") and "verification" not in data:
+                        data.update(status(data))
+                result = bounded_result(result, self.profile, arguments)
             except Exception as exc:
                 from pydantic import ValidationError
                 code = "INVALID_ARGUMENTS" if isinstance(exc.__cause__, ValidationError) else "TOOL_ERROR"
@@ -54,7 +61,7 @@ class EngineeringMCP(FastMCP):
             code = diagnostics.outcome(result)
             return result
         finally:
-            diagnostics.record(self.profile, tool.name if tool else None, code, start, result)
+            diagnostics.record(self.profile, tool.name if tool else None, code, start, result, arguments)
 
 
 app = EngineeringMCP("GT Designer3", instructions=(
@@ -79,7 +86,7 @@ def page(rows, offset, limit, maximum=300):
 
 @app.tool(annotations=read)
 def gt_status(timings: bool=False) -> dict[str, object]:
-    """timings=true 可获取当前服务进程各工具耗时统计。读取已安装编辑器文件版本和运行窗口。关于窗口可见时报告完整版本号。"""
+    """timings=true 统计当前进程已完成调用，timing_summary 汇总、timings 分工具、check_timings 分检查模式。均不含本次查询。读取已安装编辑器文件版本和运行窗口。关于窗口可见时报告完整版本号。"""
     installed = {}
     for model, exe in [('1000','GTD3'),('2000','GTD3_2000'),('3000','GTD3_3000')]:
         path = root / exe / ('' if model=='1000' else 'App') / (exe+'.exe')
@@ -91,7 +98,7 @@ def gt_status(timings: bool=False) -> dict[str, object]:
     result = subprocess.run([shell,'-NoProfile','-NonInteractive','-ExecutionPolicy','Bypass',
                              '-File', Path(__file__).with_name('live.ps1')],
                             capture_output=True, timeout=20, creationflags=subprocess.CREATE_NO_WINDOW)
-    return dict(**({"timings":{k:v.copy() for k,v in diagnostics.STATS.items()}} if timings else {}),ok=not result.returncode,version=gt_background.VERSION,profile=app.profile,diagnostics=diagnostics.enabled(),tools=len(app._tool_manager.list_tools()),execution='isolated',clipboard='private_station_or_blocked',screen_auto=['audit','check','export','new_screen','patch','batch_layout','preview'],installed=installed, running=json.loads(result.stdout.decode('utf-8-sig'))
+    return dict(**(diagnostics.snapshot() if timings else {}),ok=not result.returncode,version=gt_background.VERSION,profile=app.profile,response_chars=gt_profiles.response_chars(app.profile),diagnostics=diagnostics.enabled(),tools=len(app._tool_manager.list_tools()),execution='isolated',clipboard='private_station_or_blocked',in_place_environment="GOT2000 中文 1.410.0.3，读取原厂缩放，需显示与坐标工具栏",screen_auto=['audit','check','export','new_screen','patch','batch_layout','preview'],installed=installed, running=json.loads(result.stdout.decode('utf-8-sig'))
                 if not result.returncode else None, error=result.stderr.decode('utf8','replace')[:400])
 
 
@@ -474,7 +481,7 @@ import native_gt
 from native_gt import CommentEdit
 from layout_gt import Move,layout_copy
 from gt_batch import Placement
-from gt_patch_native import PropertyChange
+from gt_patch_native import PropertyChange, SWITCH_FIELDS, TEXT_OPTIONS
 from gt_palette import PaletteChange
 
 
@@ -528,8 +535,10 @@ def gt_gtx_edit(changes: list[CommentEdit],path: str='',pid: int=0,output: str='
 
 
 @editor_tool(annotations=read)
-def gt_gtx_compare(original: str,modified: str,offset: int=0,limit: int=30) -> dict[str,object]:
-    """比较两份 GTX 的多语言注释及颜色。无法用它确认画面布局、设备绑定或程序逻辑。"""
+def gt_gtx_compare(original: str,modified: str,offset: int=0,limit: int=30,auto_page: bool=False) -> dict[str,object]:
+    """比较两份 GTX 的多语言注释及颜色。auto_page=true 每次最多1000项，按 next_offset 续读。无法用它确认画面布局、设备绑定或程序逻辑。"""
+    if auto_page:
+        limit=1000
     def collect(p):
         sha,obj=native_gt.snapshot(p)
         return sha,{(r['group'],r['number']):r for r in native_gt.comment_rows(obj)}
@@ -600,18 +609,24 @@ def gt_project_export(output: str='',screen: str='',path: str='',pid: int=0,
 
 
 @app.tool(annotations=create)
-def gt_project_sample(output: str) -> dict[str,object]:
-    """从已验证的本机离线样例生成新 GTW 或 GTY 文件。含 B-1、B-2 及 M100 测试点动开关，禁止下载至设备。"""
+def gt_project_sample(output: str, visible_label: bool=False) -> dict[str,object]:
+    """从已验证的本机离线样例生成新 GTW 或 GTY 文件。B-2 含 M100 点动开关，GTY 可指定 visible_label=true 使用含 TEST 标签的样例，禁止下载至设备。"""
     dest=Path(output).resolve()
     sample={'.gtw':('Sample1000.GTW','GT12**-V',640,480,'a5172fed4d5acbc47cb8b51e9893d2bdc18a2c38ef6e8975b84f464fc2aaef51'),
             '.gty':('Sample3000.GTY','GT3715-FHCBD',1920,1080,'0f81e15a43b7a9ab02ed0fd12449725cd1be3f9b8e7d65f921374f4b84d1b812')}.get(dest.suffix.lower())
     if not sample:raise ValueError('请选择新的 .GTW 或 .GTY 文件名')
     name,model,width,height,sha=sample
+    if visible_label:
+        if dest.suffix.lower()!=".gty":
+            raise ValueError("可见标签样例仅支持 GTY")
+        name,sha="Sample3000Visible.GTY","afbaa58bbc1efa570c36f3ee13eef6382bdaa37bae3a0425f88641e836732450"
     data=(Path(__file__).resolve().parent/'samples'/name).read_bytes()
     if native_gt.digest(data)!=sha:raise ValueError('原始样例已经发生变化，未创建副本')
     with dest.open('xb') as f:f.write(data)
-    return dict(output=str(dest),sha256=sha,model=model,width=width,height=height,screen='B-2',zoom=100,
+    result=dict(output=str(dest),sha256=sha,model=model,width=width,height=height,visible_label=visible_label,screen='B-2',zoom=100,
                 momentary=dict(rect=[82,82,129,65],address='M100'),note='从本机原厂样例复制，仅供离线测试。')
+    gt_background.register_output(result,dest)
+    return result
 
 @editor_tool(annotations=create)
 def gt_project_audit(output: str='',screen: str='',path: str='',pid: int=0) -> dict[str,object]:
@@ -644,10 +659,10 @@ def gt_id_review(export: str, after: str, offset: int=0, limit: int=40) -> dict[
 @editor_tool(annotations=create)
 def gt_gtx_batch_layout(path: str, output: str, expected_sha256: str,
                         changes: list[Placement], width: int=Field(ge=1,le=8192),
-                        height: int=Field(ge=1,le=8192), pid: int=0) -> dict[str,object]:
-    """GOT2000 1.410 在隔离副本按基本画面或单个 W 窗口和原对象编号调整位置尺寸。窗口须传窗口自身宽高。传入源文件 SHA-256、实际分辨率和 1 至 160 条 screen、id、before、after。矩形为 [x,y,宽,高]。不改配色。使用原厂前后检查和冷重开核对，失败不发布。"""
+                        height: int=Field(ge=1,le=8192), pid: int=0,previews: bool=False) -> dict[str,object]:
+    """GOT3000 1.411 支持 GTY 基本画面，GOT2000 1.410 在隔离副本按基本画面或单个 W 窗口和原对象编号调整位置尺寸。窗口须传窗口自身宽高。传入源文件 SHA-256、实际分辨率和 1 至 160 条 screen、id、before、after。矩形为 [x,y,宽,高]。previews=true 时 output 为新目录，合并输出前后 PNG、对象表、检查及完整差异。使用原厂前后检查和冷重开核对，失败不发布。"""
     from gt_batch import apply_layout
-    return apply_layout(active_gt.resolve(path,pid),output,changes,width,height,expected_sha256)
+    return apply_layout(active_gt.resolve(path,pid),output,changes,width,height,expected_sha256,previews)
 
 
 @app.tool(annotations=read)
@@ -659,30 +674,44 @@ def gt_design_analyze(export: str, width: int | None=Field(default=None,ge=1,le=
 
 
 @app.tool(annotations=read)
-def gt_design_verify(original: str, modified: str, screens: list[str] | None=None) -> dict[str,object]:
-    """离线比较原厂全部画面对象表。仅允许指定页（默认全部）的简单注释文字色和开关主记录填充色变化。核对编号、动作、子记录及矩形，列出差异。"""
+def gt_design_verify(original: str, modified: str, screens: list[str] | None=None,
+                     changes: list[PropertyChange | Placement] | None=None,
+                     linked_states: bool=False) -> dict[str,object]:
+    """离线核验两份原厂全部画面对象 CSV。传入原 changes 清单严格核对布局、GTX 字号/颜色等或 GTY 联动属性（linked_states=true）。无清单沿用旧规则，仅允许指定页的简单注释文字色与开关主记录填充色。对齐须查原生证据。"""
     from gt_project_data import verify_export
-    return verify_export(original,modified,screens)
+    return verify_export(original,modified,screens,changes,linked_states)
 
 
 @editor_tool(annotations=create)
-def gt_gtx_patch(path: str, output: str, expected_sha256: str=Field(pattern=r"^[0-9a-fA-F]{64}$"),
+def gt_gtx_patch(path: str, expected_sha256: str=Field(pattern=r"^[0-9a-fA-F]{64}$"),
                  changes: list[PropertyChange | PaletteChange]=Field(min_length=1,max_length=160),
-                 previews: bool=False,pid: int=0,allow_existing: bool=False) -> dict[str,object]:
-    """GOT2000 1.410。按明确的 screen、id、field、before（对象表原值）、after（六位 RGB）修改副本。另支持单个 A1 SW_02 位开关，field=OFF图形库配色，before、after 为蓝色或红色，ON 必须为蓝色。RGB 仅支持简单注释文本颜色、双状态 Rect_12 开关 OFF 图形颜色。1 至 160 项，每个编号仅一次。allow_existing=true 只接受其他画面前后完全一致的 GT_W00001/2 警告。后台失败检查 ok=false、call_id、stage、error_code，勿自动改用其他写入入口。按 RGB565 精度回读，保留 JPEG。新目录含 project.GTX、receipt.json、原厂前后检查及可选截图。"""
+                 output: str="",previews: bool=False,pid: int=0,allow_existing: bool=False,dry_run: bool=False,in_place: bool=False,allow_unrelated: bool=False) -> dict[str,object]:
+    """GOT2000 1.410。dry_run=true 时省略 output，先检查 ready 和 items。非连续编号禁止粘贴。简单注释文字色、字号、同规格点阵字体、水平对齐、垂直对齐和固定画面切换 Rect_12 的 ON/OFF 图形颜色、边框色可传 in_place=true 原位修改 1 至 32 项，预检也须同参数。allow_unrelated 与 allow_existing 同时为 true 时原位模式还允许目标页其他可核实编号的越界警告；正式写入须新目录。按明确的 screen、id、field、before（对象表原值）、after（颜色可传六位 RGB、#RRGGBB、RGB(r,g,b) 或三整数数组）修改副本。发布后使用 output_project_id 核验副本。另支持单个 A1 SW_02 位开关，field=OFF图形库配色，before、after 为蓝色或红色，ON 必须为蓝色。默认组方式仅支持简单注释文本颜色、双状态 Rect_12 开关 OFF 图形颜色。组模式1至160项，每个编号仅一次。原位可同编号多属性，同字段不得重复。单独传 allow_existing=true 只接受其他画面前后完全一致的 GT_W00001/2 警告。后台失败检查 ok=false、call_id、stage、error_code，勿自动改用其他写入入口。按 RGB565 精度回读，保留 JPEG。新目录含 project.GTX、receipt.json、原厂前后检查及可选截图。"""
+    if not in_place and any(c.field in SWITCH_FIELDS or c.field in TEXT_OPTIONS for c in changes):
+        raise ValueError("文字或开关状态属性需 in_place=true")
+    if allow_unrelated and not (in_place and allow_existing):
+        raise ValueError("allow_unrelated 需 in_place 和 allow_existing")
+    if in_place:
+        from gt_inplace import validate
+        validate(changes)
+    if dry_run:
+        from gt_preflight import run
+        return run(active_gt.resolve(path,pid),expected_sha256,changes,allow_existing,in_place=in_place,allow_unrelated=allow_unrelated,previews=previews)
+    if not output:
+        raise ValueError("正式修改须指定新输出目录")
     if any(isinstance(c, PaletteChange) for c in changes):
         if len(changes)!=1:
             raise ValueError("图形库配色每次限一个对象，不可混批")
         import gt_palette
         return gt_palette.apply(active_gt.resolve(path,pid),output,expected_sha256,changes[0],allow_existing)
     from gt_patch import apply
-    return apply(active_gt.resolve(path,pid),output,expected_sha256,changes,previews,allow_existing)
+    return apply(active_gt.resolve(path,pid),output,expected_sha256,changes,previews,allow_existing,in_place=in_place,allow_unrelated=allow_unrelated)
 
 
 @editor_tool(annotations=create)
 def gt_design_preview(path: str, output: str, expected_sha256: str, screens: list[str] | None=None,
                       pid: int=0) -> dict[str,object]:
-    """隔离打开 GTX 副本，由原厂编辑器导出画面 PNG 到新目录，含编辑器示例值，非现场状态。"""
+    """隔离打开 GTX 或 GTY 副本，由原厂编辑器导出画面 PNG 到新目录，含编辑器示例值，非现场状态。"""
     from gt_patch import preview
     return preview(active_gt.resolve(path,pid),output,expected_sha256,screens)
 

@@ -207,5 +207,7 @@ def apply(source,output,expected,c,allow_existing=False):
         data = dict(project="project.GTX",source_sha256=sha,sha256=digest(saved),cold_reopen=True,
                     before=initial,after=result,display=display,verified=verified,modified=[c.screen],
                     phase_ms=phases.ms,on_unchanged=True,requested=c.model_dump(),**timer.report())
+        from gt_verification import status
+        data.update(status(data),planned_changes=1)
         save_json(dest/"receipt.json",data)
     return dict(output=str(dest),**data)

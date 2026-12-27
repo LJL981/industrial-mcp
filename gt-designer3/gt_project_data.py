@@ -7,7 +7,7 @@ from pathlib import Path
 
 from gt_checks import check_diff, rect, require
 from gt_identity import index, verify_layout
-from gt_patch_native import rgb, rgb565
+from gt_patch_native import rgb, rgb565, SWITCH_FIELDS, TEXT_OPTIONS, state_field
 from gtd_export import load_export, records
 
 
@@ -95,12 +95,28 @@ def verify(before, after, screens, targets=None, checks=None):
                 "画面切换开关": ("图形颜色",),
             }.get(item["kind"], ())
         elif key in targets:
-            c = targets[key]
-            allowed = (c.field,)
-            require(
-                src.get(c.field) == c.before and rgb565(rgb(f.get(c.field))) == rgb565(c.after),
-                f"{page} {ident} 目标颜色与原厂回读不符",
-            )
+            from copy import deepcopy
+            f=deepcopy(f)
+            edits=targets[key] if isinstance(targets[key],list) else [targets[key]]
+            for c in edits:
+                if c.field.endswith("对齐"):
+                    # Alignment is verified against the native group in apply.
+                    observed=c.after
+                else:
+                    old_state,k=state_field(src,c.field)
+                    new_state,_=state_field(f,c.field)
+                    observed=new_state.get(k)
+                    require(observed is not None, f"{page} {ident} 缺少回读字段 {k}")
+                    matched=(observed==c.after if c.field in TEXT_OPTIONS else
+                             rgb565(rgb(observed))==rgb565(c.after))
+                    require(old_state.get(k)==c.before and matched,
+                            f"{page} {ident} {c.field} 原值或原厂回读不符")
+                    new_state[k]=c.before
+                if c.before!=observed:
+                    actual.append(dict(screen=page,id=ident,field=c.field,before=c.before,after=observed,
+                                       evidence="native" if c.field.endswith("对齐") else "objects"))
+            normalized.append(dict(item,fields=f))
+            continue
         else:
             allowed = ()
         for field in allowed:
@@ -122,7 +138,51 @@ def verify(before, after, screens, targets=None, checks=None):
     )
 
 
-def verify_export(original, modified, screens=None):
+def verify_plan(before, after, changes, *, screens=None, linked_states=False, series=None):
+    """Use the write path's field semantics without granting an offline delivery verdict."""
+    from gt_batch import Placement
+    from gt_patch_native import PropertyChange, prepare
+    require(1 <= len(changes) <= 160, "请提供 1 至 160 条显式修改清单")
+    pages = list(dict.fromkeys(c.screen for c in changes))
+    if screens is not None:
+        require(set(pages) <= set(pick(grouped(before), screens)), "清单超出指定画面")
+    if all(isinstance(c, Placement) for c in changes):
+        require(not linked_states, "布局不接受联动属性参数")
+        catalog = index(before)
+        targets = {}
+        for c in changes:
+            key = (c.screen, str(c.id))
+            require(key in catalog and key not in targets, "清单含重复或未知编号")
+            require(rect(catalog[key]["fields"]) == c.before and c.before != c.after,
+                    f"{c.screen} {c.id} 原矩形不符或未变化")
+            require(min(c.after[:2]) >= 0 and min(c.after[2:]) >= 2, "目标矩形无效")
+            targets[key] = c.after
+        proof = verify_layout(before, after, targets)
+        proof["changes"] = [c.model_dump(mode="json") for c in changes]
+    else:
+        require(all(isinstance(c, PropertyChange) for c in changes), "布局和属性须分开核验")
+        if linked_states:
+            from gt_gty import plan, verify as verify_linked
+            require(series in (None, 3000), "联动文本仅适用于 GTY")
+            proof = verify_linked(before, after, plan(before, changes))
+        else:
+            require(series in (None, 2000), "GTY 文本属性核验须显式 linked_states=true")
+            require(not any(c.field.endswith("对齐") for c in changes),
+                    "对齐属性须依据原厂原生记录核验，导出表不足以证实")
+            # OFF图形颜色 and 图形颜色 resolve to the same main-row field.
+            keys = {(c.screen,c.id,c.field.removeprefix("OFF")) for c in changes}
+            require(len(keys)==len(changes), "清单同一对象字段重复")
+            targets = prepare(before, changes, multi=True)
+            proof = verify(before, after, pages, targets)
+    reviews = len(proof["review_sizes"])
+    return dict(**proof, planned_changes=len(changes), actual_changes=len(proof["changes"]),
+                review_required=bool(reviews), review_count=reviews, plan_matched=not reviews,
+                unchanged_count=len(changes)-len(proof["changes"]),
+                plan_status="review_required" if reviews else "matched",
+                scope="仅核对导出字段与清单。窗口尺寸待复核时不得判定通过。图片、共享表、联锁和现场行为另验。")
+
+
+def verify_export(original, modified, screens=None, changes=None, linked_states=False):
     first, second = load_export(original), load_export(modified)
     require(
         all(
@@ -134,4 +194,7 @@ def verify_export(original, modified, screens=None):
     )
     a, b = records(original), records(modified)
     pages = pick(grouped(a), screens) if screens is not None else list(grouped(a))
+    if changes is not None:
+        return verify_plan(a, b, changes, screens=screens, linked_states=linked_states)
+    require(not linked_states, "linked_states 须同时提供清单")
     return dict(**verify(a, b, pages), scope="仅核对导出字段，无法证明图片字节一致或现场动作正确")

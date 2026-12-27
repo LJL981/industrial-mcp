@@ -10,36 +10,24 @@ INPUTS = {"开关", "扩展功能开关", "位开关", "字开关", "数值输�
 
 
 def text_metrics(rows, screen, font, size, offset, limit):
-    """Measure literal exported labels with a specified local reference font."""
-    from PIL import ImageFont
-    from pathlib import Path
-    import win32api
-    require(font in ("msyh.ttc","simsun.ttc","simhei.ttf") and 1<=size<=256,
-            "请指定参考字体文件及 1 至 256 的像素字号")
-    face = ImageFont.truetype(str(Path(win32api.GetWindowsDirectory())/"Fonts"/font),size)
-    items = []
-    for r in rows:
-        if screen and r["screen"] != screen.upper():
-            continue
-        main = r["fields"]
-        for n,f in enumerate([main]+main.get("子记录",[])):
-            text = f.get("文本(中)")
-            if not text:
-                continue
-            box = rect(main)
-            require(len(text)<=8192, "单条文字过长")
-            bounds = [face.getbbox(line) for line in text.splitlines()]
-            width = max((b[2]-b[0] for b in bounds),default=0)
-            items.append(dict(**identity(r),state_index=n,text=text,reference_width=width,
-                              width=box[2],margin=box[2]-width))
-    return dict(font=font,pixel_size=size,scope="仅中文直接文字，按指定 Windows 字体逐行测量。未计内边距或原厂缩放，不能判定实际截断。",
-                **page(items,offset,limit))
+    """Compatibility entry point for direct text with a reference font."""
+    from gt_text_metrics import measure, report
+    data=measure(rows,screen,font,size,"direct",[])
+    return dict(report(data,offset=offset,limit=limit),font=font,pixel_size=size)
 
 
 def page(items, offset, limit):
     require(offset >= 0 and 1 <= limit <= 1000, "offset >= 0，limit 1 至 1000")
     return dict(total=len(items), items=items[offset:offset+limit],
                 next_offset=offset+limit if offset+limit < len(items) else None)
+
+
+def _inventory_page(items, offset, limit):
+    # Only the file exporter requests an entire table. MCP pages stay bounded.
+    if limit is None:
+        require(offset == 0, "完整表须从首条开始")
+        return dict(total=len(items), items=items, next_offset=None)
+    return page(items, offset, limit)
 
 
 def collect(rows,offset,limit,auto):
@@ -61,10 +49,11 @@ def summary(rows):
         groups[r["screen"]].append(r)
     pages = [dict(screen=p, objects=len(rs), controls=sum(bool(r["id"]) for r in rs),
                   addresses=len({d for r in rs for d in r["devices"]})) for p,rs in groups.items()]
+    kinds = Counter(r["kind"] for r in rows)
     return dict(objects=len(rows), subrecords=sum(len(r["fields"].get("子记录",[])) for r in rows),
                 controls=sum(i["controls"] for i in pages), screens=len(groups),
                 basic=sum(p.startswith("B-") for p in groups), windows=sum(p.startswith("W-") for p in groups),
-                kinds=dict(Counter(r["kind"] for r in rows)), pages=pages,
+                kinds=dict(kinds), kind_count=len(kinds), pages=pages,
                 addresses=len({d for r in rows for d in r["devices"]}),
                 model=None, resolution=None, scope="仅含导出有记录画面。对象数不含子记录，控件按非空编号统计。")
 
@@ -87,7 +76,7 @@ def addresses(rows, screen="", offset=0, limit=20):
              for d,n in sorted(objects.items(),key=lambda x:(-x[1],x[0]))]
     return dict(families=dict(Counter(re.match("[A-Z]+",d)[0] for d in objects)),
                 scope="按对象去重及按原始字段计次。占用仅计算直接监视的 D 字 BIN16/32、实数32，不展开偏置与脚本。",
-                **page(items,offset,limit))
+                **_inventory_page(items,offset,limit))
 
 
 def navigation(rows, offset=0, limit=20):
@@ -114,9 +103,11 @@ def navigation(rows, offset=0, limit=20):
     for e in edges:
         by_screen[e["screen"]]["calls" if e["kind"]=="画面调用" else "switches"].append(e["target"])
     return dict(switches=counts["switches"],calls=counts["calls"],unmatched=dict(missing),
+                matched_count=sum(e["matched"] is True for e in edges),
+                unmatched_count=sum(missing.values()), unmatched_targets=len(missing),
                 by_screen=dict(by_screen) if offset==0 else {},
                 unresolved=sum(e["target"] is None for e in edges),
-                scope="未匹配表示对象导出未覆盖目标，不能据此认定跳转失效。",**page(edges,offset,limit))
+                scope="未匹配表示对象导出未覆盖目标，不能据此认定跳转失效。",**_inventory_page(edges,offset,limit))
 
 
 def geometry(rows, width, height, mode="input", offset=0, limit=20, screen=""):
@@ -214,6 +205,13 @@ def capabilities(rows,screen,object_id,series=None):
     require(len(found)==1,"未找到唯一对象，请核对画面和编号")
     r = found[0]
     f = r["fields"]
+    if series==3000:
+        from gt_gty import available
+        candidates=available([i for i in rows if i["screen"]==r["screen"]],r)
+        return dict(**identity(r),native_verified=False,in_place_fields=candidates,palette_change=None,
+                    color_edit_supported="文本颜色" in candidates,
+                    scope="GTY SW_03 直接标签位开关，字号和文本颜色同时修改 OFF 与 ON。未开放单独状态或填充色。",
+                    in_place_preflight=dict(dry_run=True,linked_states=True) if candidates else None)
     shape = f.get("图形","")
     field = "文本颜色" if r["kind"]=="注释显示(简单)" else "图形颜色"
     reason = None
@@ -244,7 +242,70 @@ def capabilities(rows,screen,object_id,series=None):
             palette = c.model_dump()
         except (ValueError,KeyError):
             pass
-    return dict(palette_change=palette, **identity(r),shape=shape, variant=variant, on_shapes=[x.get("图形") for x in f.get("子记录",[]) if x.get("图形")],
+    in_place = None
+    available=in_place_fields([item for item in rows if item["screen"]==r["screen"]],r,series)
+    if available:
+        in_place=dict(dry_run=True,in_place=True)
+    return dict(native_verified=False,in_place_fields=available,in_place_preflight=in_place,preflight_tool="gt_modify(dry_run=true)",palette_change=palette, **identity(r),shape=shape, variant=variant, on_shapes=[x.get("图形") for x in f.get("子记录",[]) if x.get("图形")],
                 library=library,field=field,before=f.get(field),
                 color_edit_supported=reason is None, reason=reason,retryable=False,
-                error_code="UNSUPPORTED_SHAPE" if reason else None,scope="只读属性预检。通过后仍须验证 GTX 版本和原厂记录。color_edit_supported 只表示 RGB，palette_change 非空表示可用的独立配色操作，须用户明确指定。")
+                error_code="UNSUPPORTED_SHAPE" if reason else None,scope="in_place_preflight 提供原位预检参数，仍需指定清单。通过后仍须验证 GTX 版本和原厂记录。color_edit_supported 只表示 RGB，palette_change 非空表示可用的独立配色操作，须用户明确指定。")
+
+
+def in_place_fields(rows,r,series):
+    """Export-level eligibility only. Do not infer safety from colour or ID alone."""
+    from gt_inplace import target
+    from gt_patch_native import SWITCH_FIELDS, TEXT_OPTIONS, state_field
+    if series==3000:
+        from gt_gty import available
+        return available(rows,r)
+    if series!=2000 or not r["id"] or len(rows)>255:
+        return {}
+    f=r["fields"]
+    fields={}
+    if r["kind"]=="注释显示(简单)":
+        candidates=["文本颜色"]
+        if f.get("字体")=="轮廓" and f.get("文本/数值尺寸(高)") in TEXT_OPTIONS["字号"]:
+            candidates.append("字号")
+        if f.get("字体") in TEXT_OPTIONS["字体"]:
+            candidates.append("字体")
+    elif r["kind"]=="画面切换开关" and r["screen"].startswith("B-"):
+        candidates=SWITCH_FIELDS
+    else:
+        return {}
+    for field in candidates:
+        try:
+            state,key=state_field(f,field)
+            before=state[key]
+            c=PropertyChange(screen=r["screen"],id=int(r["id"]),field=field,before=before,
+                             after=before if field in TEXT_OPTIONS else "000000")
+            prepare([r],[c])
+            target(rows,c)
+            fields[field]=before
+        except (KeyError,ValueError,TypeError):
+            continue
+    return fields
+
+
+def editable(rows,series,screen,offset,limit):
+    groups=defaultdict(list)
+    for r in rows:
+        if not screen or r["screen"]==screen.upper():
+            groups[r["screen"]].append(r)
+    items=[]
+    counts=Counter()
+    for group in groups.values():
+        for row in group:
+            fields=in_place_fields(group,row,series)
+            if fields:
+                items.append(dict(**identity(row),before=fields))
+                counts.update(fields.keys())
+    if series==3000:
+        return dict(**page(items,offset,limit),fields=dict(counts),native_verified=False,
+                    kinds=dict(Counter(i["kind"] for i in items)),max_batch=32,
+                    preflight=dict(linked_states=True,dry_run=True),
+                    scope="GTY 位开关字号和文本色同时改变 ON/OFF。须显式同意两状态联动，原厂直接标签须写入时核实。")
+    return dict(**page(items,offset,limit),fields=dict(counts),native_verified=False,
+                kinds=dict(Counter(i["kind"] for i in items)),
+                max_batch=32,preflight=dict(in_place=True,dry_run=True),
+                scope="仅列出能从 GTX 对象表取到原值的原位候选。对齐需另核对。警告和原厂组记录以清单预检为准。")

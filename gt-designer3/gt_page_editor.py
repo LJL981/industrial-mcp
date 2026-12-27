@@ -8,6 +8,7 @@ import pythoncom
 import win32clipboard as clip
 import win32con as wc
 import win32gui as gui
+import win32process
 
 import active_gt
 import layout_gt as gt
@@ -73,10 +74,41 @@ def _select(tree, screen):
     require(gui.SendMessage(tree, 0x110A, 9, 0) == node, "画面树选中失败")
 
 
+def _activate_open_page(w, screen):
+    """Use a verified existing MDI frame when revisiting a page in this copy."""
+    mdi = gui.FindWindowEx(w.h, 0, "MDIClient", None)
+    if not mdi:
+        return False
+    matches = []
+    def inspect(child, _):
+        if (gui.GetParent(child) == mdi and gui.GetWindowLong(child,wc.GWL_EXSTYLE) & wc.WS_EX_MDICHILD
+                and gui.GetWindowText(child).startswith(screen+":")):
+            matches.append(child)
+        return True
+    gui.EnumChildWindows(mdi, inspect, None)
+    if not matches:
+        return False
+    require(len(matches)==1, "打开的画面窗口不唯一")
+    frame = matches[0]
+    require(all(win32process.GetWindowThreadProcessId(h)[1]==w.pid for h in (mdi,frame)),
+            "打开的画面不属于当前编辑器")
+    w.post(mdi,wc.WM_MDIACTIVATE,frame,0)
+    def active():
+        ok, current = gui.SendMessageTimeout(mdi,wc.WM_MDIGETACTIVE,0,0,wc.SMTO_ABORTIFHUNG,800)
+        return ok and current==frame and active_gt.current_page(w.h).startswith(screen+":")
+    gt.pause_until(active,interval=.025)
+    return True
+
+
 def open_page(w, screen, *, interval=0.12):
     if screen == w.screen:
         return w.guard()
-    _command(w, 0x2E7)
+    w.guard()
+    gt.require_private()
+    if w.series in (2000,3000) and _activate_open_page(w, screen):
+        w.screen = screen
+        return w.guard()
+    w.post(w.h, wc.WM_COMMAND, 0x2E7, 0)
     dlg = gt.pause_until(lambda: gt.dialog(w.pid, "打开画面"), interval=interval)
     try:
         tree = gt.child(dlg, "SysTreeView32", 6558)

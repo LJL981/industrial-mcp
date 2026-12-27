@@ -1,4 +1,4 @@
-"""GOT2000 batch positioning by original object ID on isolated project copies."""
+"""GOT2000 and GOT3000 positioning by original object ID on isolated copies."""
 from collections import Counter, defaultdict
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -185,9 +185,34 @@ def verify_window(window, page, width, height, work):
         require(ref.width*panel[1]==ref.height*panel[0] and
                 all(abs(a*panel[0]-b*ref.width)<panel[0] for a,b in zip(image.size,(width,height))),
                 "窗口声明尺寸与原厂预览比例不符")
+    return folder
 
 
-def apply_layout(source, output, changes, width, height, expected_sha256):
+def _layout_evidence(dest, pages, before, after):
+    """Stage only the final native reports and the requested pages, never intermediate exports."""
+    from gt_fast import write
+    from PIL import Image
+
+    sizes = {}
+    dest.mkdir()
+    for stage, previews, (objects, check, images) in (
+            ("before", "before_preview", before), ("after", "preview", after)):
+        report_dir = dest / stage
+        report_dir.mkdir()
+        write(report_dir / "objects.csv", objects.read_bytes())
+        write(report_dir / "check.csv", check.read_bytes())
+        image_dir = dest / previews
+        image_dir.mkdir()
+        for page in pages:
+            png = images / (page + ".png")
+            with Image.open(png) as image:
+                require(image.format == "PNG" and image.size == sizes.setdefault(page, image.size),
+                        f"{page} 原厂截图格式或前后尺寸不一致")
+                image.verify()
+            write(image_dir / png.name, png.read_bytes())
+
+
+def apply_layout(source, output, changes, width, height, expected_sha256, previews=False):
     import pythoncom
     from gt_background import require_private
     from gt_fast import gt, session, reports, write, preserve, digest, Timing, _lock
@@ -195,24 +220,49 @@ def apply_layout(source, output, changes, width, height, expected_sha256):
 
     require_private(clipboard=True)
     timer = Timing()
-    path,data,dest = gt._ready(source,output,'')
+    bundle = {}
+    if previews:
+        from gt_patch import capture
+        pages = list(dict.fromkeys(c.screen for c in changes))
+        require(1 <= len(pages) <= 64, "合并截图每批需 1 至 64 个不同的画面")
+        dest = Path(output).resolve()
+        require(not dest.suffix and not dest.exists() and dest.parent.is_dir(), "请指定新的无扩展名目录")
+        project = "project" + Path(source).suffix.upper()
+        path,data,target = gt._ready(source,dest/project,'')
+        bundle.update(project=project, screens=pages)
+    else:
+        path,data,dest = gt._ready(source,output,'')
+        target = dest
     sha = digest(data)
-    require(path.suffix.lower()=='.gtx' and sha==expected_sha256.lower(),
-            '需要匹配预期 SHA-256 的 GOT2000 GTX')
+    series=gt.editor(path)[0]
+    require(series in (2000,3000) and sha==expected_sha256.lower(),
+            '需要匹配预期 SHA-256 的 GTX 或 GTY')
+    if series==3000:
+        require(all(c.screen.startswith("B-") for c in changes),"GTY 批量布局仅适配基本画面")
     with _lock, TemporaryDirectory(ignore_cleanup_errors=True) as work:
-        temp = Path(work)/('G3'+uuid4().hex[:8]+'.GTX')
+        temp = Path(work)/('G3'+uuid4().hex[:8]+path.suffix.upper())
         write(temp,data)
         with preserve(temp):
             total = len(changes)+2
             _progress(0,total,'原厂导出与修改前检查')
             with session(temp,'') as window:
                 home = window.screen
+                from gt_display import read_display
+                display=read_display(window)
+                if series==3000:
+                    require(display.get("logical_resolution")==[width,height],"GTY 画布尺寸与原厂状态栏不符")
                 timer.mark('open')
-                base,old,_,first = reports(window,Path(work)/'before',timer,'before')
+                base,old,original_csv,first = reports(window,Path(work)/'before',timer,'before')
                 require(old['errors']==0,'原厂检查存在错误，未修改')
                 todo,targets = prepare(base,changes,width,height)
                 if changes[0].screen.startswith("W-"):
-                    verify_window(window, changes[0].screen, width, height, work)
+                    # Window-size verification already captures this exact page.
+                    original_images = verify_window(window, changes[0].screen, width, height, work)
+                elif previews:
+                    original_images = Path(work)/'before_preview'
+                    capture(window,pages,original_images)
+                if previews:
+                    timer.mark('before_preview')
                 durations,stats = {},{}
                 done = len(changes)-sum(map(len,todo.values()))+1
                 pythoncom.CoInitialize()
@@ -232,19 +282,28 @@ def apply_layout(source, output, changes, width, height, expected_sha256):
                     window.save()
                 timer.mark('save')
             _progress(total-1,total,'关闭重开，核对全部画面')
+            saved = temp.read_bytes() if previews else None
             with session(temp,home) as window:
                 timer.mark('cold_reopen')
-                after,new,_,second = reports(window,Path(work)/'after',timer,'after')
-        verified = verify_layout(base,after,targets)
-        diff = check_diff(first,second)
-        require(new['errors']==0 and not diff['added'], f"新增检查项，未发布 {diff['added'][:3]}")
+                after,new,updated_csv,second = reports(window,Path(work)/'after',timer,'after')
+                verified = verify_layout(base,after,targets)
+                diff = check_diff(first,second)
+                require(new['errors']==0 and not diff['added'], f"新增检查项，未发布 {diff['added'][:3]}")
+                if previews:
+                    updated_images = Path(work)/'preview'
+                    capture(window,pages,updated_images)
+                    timer.mark('preview')
         updated = temp.read_bytes()
         require(path.read_bytes()==data and (not todo or data!=updated),'源文件变化或副本未保存')
-        write(dest,updated)
+        if previews:
+            require(updated==saved, "冷重开或截图期间副本发生变化")
+            _layout_evidence(dest, pages, (original_csv, first, original_images),
+                             (updated_csv, second, updated_images))
+        write(target,updated)
         timer.mark('verify_output')
         edited = sum(map(len,todo.values()))
-        return dict(output=str(dest),source_sha256=sha,sha256=digest(updated),startup_screen=home,
+        return dict(series=series,display=display,output=str(dest),source_sha256=sha,sha256=digest(updated),startup_screen=home,
                     before=old,after=new,edited=edited,already_applied=len(targets)-edited,
                     verified=verified,checks=diff,opens=2,saves=int(bool(todo)),cold_reopen=True,
-                    page_seconds=durations,page_stats=stats,**timer.report(),
+                    page_seconds=durations,page_stats=stats,**bundle,**timer.report(),
                     note='仅核验导出属性和计划矩形。调用尺寸差异单列，触摸范围、脚本、联锁和现场行为仍需复核。')

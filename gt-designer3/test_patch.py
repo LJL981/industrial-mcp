@@ -87,7 +87,7 @@ class Patch(unittest.TestCase):
         self.assertIn("gt_design_preview", gt_background.STATION_TASKS)
         self.assertEqual(
             set(tools.get_tool("gt_gtx_patch").parameters["required"]),
-            {"changes", "expected_sha256", "output", "path"},
+            {"changes", "expected_sha256", "path"},
         )
         self.assertIn("先提醒", server.app.instructions)
 
@@ -97,7 +97,7 @@ class Patch(unittest.TestCase):
             dict(id=True),
             dict(field="安全(动作)"),
             dict(theme="steel"),
-            dict(after="#ffee11"),
+            dict(after="#ffee11ff"),
             dict(after="ff"),
             dict(after="11223z"),
         ):

@@ -10,8 +10,13 @@ import time
 from uuid import uuid4
 
 import gt_background
+from gt_verification import status, WRITES
 
 SERIES = {".gtw": 1000, ".gtx": 2000, ".gty": 3000}
+READ_TASKS = frozenset({"gt_design_preview", "gt_project_audit"})
+MAX_ATTEMPTS = 2
+RETRY_DELAY_MS = 2_000
+RESET_MS = 10 * 60_000
 
 
 def digest(path):
@@ -59,13 +64,65 @@ def error(exc):
 def _error(exc):
     if isinstance(exc, Problem):
         return exc.data
+    if isinstance(exc, gt_background.EditorStartTimeout):
+        # A write can fail during cold reopen, after an earlier save. The task
+        # layer opts in to a bounded restart only for known read-only jobs.
+        return dict(ok=False, error_code="EDITOR_START_TIMEOUT", retryable=False,
+                    startup_phase=exc.editor_start_phase, message=str(exc),
+                    hint="检查隔离编辑器启动状态，勿切换前台或重复写入")
+    if isinstance(exc, gt_background.BackgroundBusy):
+        return dict(ok=False, error_code="BUSY", retryable=True, message=str(exc),
+                    dispatched=False, hint="等待当前后台任务完成")
+    if isinstance(exc, gt_background.IsolationCleanupError):
+        return dict(ok=False, error_code="ISOLATION_CLEANUP_FAILED", retryable=False,
+                    pending_processes=exc.remaining, message=str(exc),
+                    hint="核对本次隔离任务的进程退出状态，勿操作用户编辑器")
     if "仅支持双状态 Rect_12" in str(exc) or "仅支持简单注释文字色" in str(exc):
         return dict(ok=False,error_code="UNSUPPORTED_SHAPE",retryable=False,message=str(exc)[:450])
-    busy = "另一个 GT 后台任务" in str(exc)
-    code = ("BUSY" if busy else "TIMEOUT" if isinstance(exc, TimeoutError)
-            else "INVALID_INPUT" if isinstance(exc, ValueError) else "OPERATION_FAILED")
-    return dict(ok=False, error_code=code, message=str(exc)[:450], retryable=busy,
-                hint="等待当前任务完成后再试" if busy else "核对路径、系列和参数，勿重复相同请求")
+    code = ("TIMEOUT" if isinstance(exc, TimeoutError) else "INVALID_INPUT"
+            if isinstance(exc, ValueError) else "OPERATION_FAILED")
+    return dict(ok=False, error_code=code, message=str(exc)[:450], retryable=False,
+                hint="核对路径、系列和参数，勿重复相同请求")
+
+
+def _recovery(state, dest):
+    """Recheck durable failures before dispatch. Never infer safety from error text."""
+    if state["state"] == "running":
+        state.update(ok=False, state="interrupted", error_code="INTERRUPTED", message="进程已退出，先核对输出")
+    if state["state"] == "done":
+        return
+    operation = state["operation"]
+    read_only = operation in READ_TASKS
+    code = state.get("error_code")
+    refused = code == "BUSY" and state.get("dispatched") is False
+    transient = read_only and (code == "EDITOR_START_TIMEOUT" or state["state"] in ("cancelled", "interrupted"))
+    state.update(retryable=False, next_action="inspect_failure")
+    if state.pop("retry_after_ms", None) is not None:
+        state.pop("next_args", None)
+        state.pop("next_tool", None)
+    if dest.exists():
+        state.update(next_action="inspect_output", hint="输出已存在，核对结果，禁止重放或覆盖")
+        return
+    if not (transient or refused):
+        if not read_only and state["state"] in ("cancelled", "interrupted"):
+            state.update(hint="写入未确认完成，核对回执和副本，不重复执行")
+        return
+    failed_at = state.get("finished_unix_ms", state.get("started_unix_ms", 0))
+    age = max(0, time.time_ns() // 1_000_000 - failed_at)
+    if state.get("attempt_count", 1) >= MAX_ATTEMPTS:
+        if age < RESET_MS:
+            state.update(next_action="retry_limit", hint="已到恢复上限，停止调用并检查隔离环境")
+            return
+        # Only read-only jobs or refusals before dispatch can reach this point.
+        state["retry_window_reset"] = True
+    delay = max(0, RETRY_DELAY_MS - age) if refused or code == "EDITOR_START_TIMEOUT" else 0
+    state.update(retryable=True, retry_after_ms=delay, next_action="resume",
+                 hint="等待指定时间后使用相同参数和 resume=true 显式恢复")
+    if operation == "gt_project_audit":
+        state.update(next_tool="gt_check", next_args=dict(project_id=state["project_id"], mode="native", resume=True))
+    elif operation == "gt_design_preview" and state.get("screens"):
+        state.update(next_tool="gt_preview", next_args=dict(project_id=state["project_id"],
+                                                           screen=state["screens"], resume=True))
 
 
 class Store:
@@ -86,7 +143,9 @@ class Store:
 
     def get(self, pid):
         if not re.fullmatch("P[0-9a-f]{24}", pid) or not (self.root / (pid+".json")).is_file():
-            raise Problem("UNKNOWN_PROJECT", "请用工程路径获取标识", "gt_project_info")
+            if isinstance(pid, str) and Path(pid).suffix.lower() in SERIES:
+                raise Problem("UNKNOWN_PROJECT","传入的是路径，先取 project_id","gt_project_info",path=pid)
+            raise Problem("UNKNOWN_PROJECT", "仅接受 gt_project_info 返回的 project_id 或写入回执的 output_project_id，勿使用路径、SHA 或任务号", "gt_project_info")
         data = read(self.root / (pid+".json"))
         p = Path(data["path"])
         if not p.is_file() or digest(p) != data["sha256"] or key("P", str(p).casefold(), data["sha256"]) != pid:
@@ -138,11 +197,20 @@ class Store:
             pass
         return None
 
-    def publish_cache(self, pid, table, display=None):
+    def cache_info(self, pid):
+        self.get(pid)
+        index = self.root / (pid+".cache")
+        meta = read(index)
+        return dict(object_table_sha256=meta["sha256"],
+                    object_table_age_seconds=round(max(0,time.time()-index.stat().st_mtime),3),
+                    object_table_origin=meta.get("origin","legacy"),
+                    display=meta.get("display",{}))
+
+    def publish_cache(self, pid, table, display=None, *, origin="export"):
         cache = self.root / (pid+".csv")
         sha = digest(table)
         os.replace(table, cache)
-        save(cache.with_suffix(".cache"), dict(file=cache.name, sha256=sha, display=display or {}))
+        save(cache.with_suffix(".cache"), dict(file=cache.name, sha256=sha, display=display or {}, origin=origin))
         return cache
 
     async def table(self, pid):
@@ -161,13 +229,13 @@ class Store:
             finally:
                 table.unlink(missing_ok=True)
 
-    def seed_cache(self, pid, export, display=None):
+    def seed_cache(self, pid, export, display=None, *, origin="audit"):
         import shutil
         with self.cache_lock(pid):
             table = self.root / (uuid4().hex + ".csv")
             try:
                 shutil.copyfile(export, table)
-                self.publish_cache(pid, table, display)
+                self.publish_cache(pid, table, display, origin=origin)
             finally:
                 table.unlink(missing_ok=True)
 
@@ -189,21 +257,44 @@ class Store:
                         result["cancel_requested"] = True
                     return result
                 result = read(receipt)
-                if result["state"] == "running":
-                    result.update(state="interrupted", ok=False, error_code="INTERRUPTED",
-                                  message="进程已退出。核对输出，未发布时可显式恢复。")
+        _recovery(result, Path(result["output"]))
         if result["state"] == "done":
             for filename, sha in result["artifacts"].items():
                 p = Path(filename)
                 if not p.is_file() or digest(p) != sha:
                     raise Problem("OUTPUT_CHANGED", "已发布结果缺失或变化，不会重新写入")
+            if result.get("operation") in WRITES and "verification" not in result:
+                detail = folder/"detail.json"
+                old = read(detail) if str(detail) in result["artifacts"] else {}
+                result.update(status(old))
         return result
 
-    async def run(self, pid, tool, params, resume=False, report=None):
+    def _audit_task(self, base, refresh):
+        # A refresh never mutates an old receipt, nor can it reset the failure budget.
+        # Choose the next generation under a short cross-process lock. Concurrent
+        # callers then share the ordinary per-task dispatch lock.
+        with self.cache_lock(base):
+            marker = self.root / (base + ".latest")
+            generation = read(marker) if marker.exists() else 0
+            if type(generation) is not int or generation < 0:
+                raise Problem("OUTPUT_CHANGED", "检查索引异常")
+            tid = key("T",base,generation) if generation else base
+            receipt = self.root / tid / "state.json"
+            if refresh and receipt.is_file() and read(receipt).get("state")=="done":
+                generation += 1
+                tid = key("T",base,generation)
+                save(marker,generation)
+            return tid
+
+    async def run(self, pid, tool, params, resume=False, report=None, *, refresh=False):
         data = self.get(pid)
         # Keep the 0.7.4 write identity across upgrades and rollbacks.
-        namespace = "0.7.4" if tool in ("gt_gtx_patch", "gt_gtx_batch_layout","gt_gtx_edit") else gt_background.VERSION
+        namespace = "0.7.4" if tool in WRITES else gt_background.VERSION
         tid = key("T", namespace, pid, tool, params)
+        if refresh and (tool != "gt_project_audit" or resume):
+            raise ValueError("仅新原厂只读检查可刷新，不能与恢复合用")
+        if tool == "gt_project_audit":
+            tid = self._audit_task(tid,refresh)
         folder = self.root / tid
         folder.mkdir(exist_ok=True)
         receipt = folder / "state.json"
@@ -213,22 +304,24 @@ class Store:
                 msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK, 1)
             except OSError:
                 return dict(ok=True, state="running", task_id=tid, next_tool="gt_task", next_args={"task_id":tid})
-            single_file = tool in ("gt_gtx_batch_layout","gt_gtx_edit")
-            dest = folder / ("copy.GTX" if single_file else "result")
+            single_file = tool=="gt_gtx_edit" or (tool=="gt_gtx_batch_layout" and not params.get("previews"))
+            dest = folder / (("copy.GTY" if data["series"]==3000 else "copy.GTX") if single_file else "result")
+            count = 0
             if receipt.exists():
                 old = read(receipt)
                 if old["state"] == "done":
-                    old = self.task(tid)
-                if old["state"] == "done" or not resume or dest.exists():
-                    if old["state"] == "running":
-                        old.update(ok=False, state="interrupted", message="检查输出后用 resume=true 恢复")
+                    return dict(self.task(tid), replayed=True)
+                _recovery(old, dest)
+                if not resume or not old.get("retryable") or old.get("retry_after_ms"):
                     return dict(old, replayed=True)
-                if old["state"] == "failed" and not old.get("retryable"):
-                    return dict(old, replayed=True)
+                count = 0 if old.get("retry_window_reset") else old.get("attempt_count", 1)
             if dest.exists():
                 raise Problem("OUTPUT_EXISTS", "输出已存在，禁止覆盖")
             attempt = uuid4().hex
             state = dict(started_unix_ms=time.time_ns()//1000000, attempt=attempt, task_id=tid, project_id=pid, operation=tool, output=str(dest), state="running", ok=True)
+            state.update(attempt_count=count + 1, max_attempts=MAX_ATTEMPTS)
+            if tool == "gt_design_preview":
+                state["screens"] = params["screens"]
             save(receipt, state)
 
             async def progress(progress, total=None, message=None):
@@ -259,11 +352,30 @@ class Store:
                 if tool == "gt_project_audit" and result.get("export") and not result.get("object_cache_seeded"):
                     with suppress(OSError, Problem):
                         self.seed_cache(pid, result["export"], result.get("display"))
-                if tool in ("gt_gtx_patch", "gt_gtx_batch_layout","gt_gtx_edit"):
-                    copy = dest if single_file else dest / "project.GTX"
+                if tool in WRITES:
+                    copy = dest if single_file else dest / ("project.GTY" if data["series"]==3000 else "project.GTX")
                     if not result["cold_reopen"] or digest(copy) != result["sha256"]:
                         raise ValueError("副本核验失败")
-                    state.update(output_project_id=self.info(copy)["project_id"], cold_reopen=True)
+                    if result.get("output_project_id"):
+                        registered=self.get(result["output_project_id"])
+                        if registered["sha256"]!=result["sha256"] or Path(registered["path"])!=copy.resolve():
+                            raise ValueError("已发布的副本标识或版本不匹配")
+                    else:
+                        registered=self.info(copy)
+                    state.update(output_project_id=registered["project_id"], cold_reopen=True)
+                    state.update(status(result),project_file=str(copy),source_unchanged=True,
+                                 planned_changes=len(params.get("changes",[])))
+                    if params.get("previews"):
+                        for part in ("before_preview","preview"):
+                            state[part]=[str(p) for p in sorted((dest/part).glob("*.png"))]
+                    if not single_file:
+                        state["differences"]=str(dest/"differences.json")
+                        state["export_differences"]=result.get("export_differences")
+                    proof=result["verified"] if isinstance(result.get("verified"),dict) else {}
+                    if proof.get("linked_readback"):
+                        state.update(linked_readback=proof["linked_readback"], visual_verified=proof.get("visual_verified", False))
+                    if proof.get("window_evidence"):
+                        state["window_sizes_confirmed"]=len(proof["window_evidence"]["reproduced_on_source"])
                 artifacts = [dest] if single_file else [p for p in dest.rglob("*") if p.is_file()]
                 if not artifacts:
                     raise ValueError("输出为空")
@@ -271,8 +383,11 @@ class Store:
                 artifacts.append(folder / "detail.json")
                 state.update(state="done", progress=1, total=1, message="已完成",
                              detail=str(folder/"detail.json"), artifacts={str(p):digest(p) for p in artifacts})
+                if state.get("delivery_ready") is False:
+                    state.update(message="副本仅供复核。请检查 verification 和 detail，未通过交付核验。")
                 for k in ("errors","warnings","edited","modified","skipped","objects","execution",
-                          "source_sha256","sha256","export","check","elapsed_seconds","note"):
+                          "source_sha256","sha256","export","check","elapsed_seconds","note",
+                          "in_place","edit_execution","shared_tables_verified","property_dialogs","preflight_reused","visual_verified","startup_screen"):
                     if k in result and not isinstance(result[k], (dict,list)):
                         state[k] = result[k]
                 if result.get("display"):
@@ -286,10 +401,13 @@ class Store:
             except Exception as exc:
                 state.update(error(exc), state="failed")
             except BaseException:
-                state.update(ok=False, state="interrupted", message="任务中断，先核对输出")
+                state.update(ok=False, state="interrupted", error_code="INTERRUPTED", message="任务中断，先核对输出")
                 raise
             finally:
                 state["finished_unix_ms"] = time.time_ns()//1000000
+                _recovery(state, dest)
+                if tool in WRITES and state["state"]!="done":
+                    state.update(status(state))
                 save(receipt, state)
             return state
 

@@ -74,6 +74,7 @@ class Lifecycle(unittest.IsolatedAsyncioTestCase):
         folder=TemporaryDirectory()
         self.addCleanup(folder.cleanup)
         self.base=Path(folder.name)
+        self.enterContext(patch.dict(os.environ,LOCALAPPDATA=str(self.base)))
         self.p=self.base/'input.GTX'
         self.p.write_bytes(b'original')
         self.target=self.base/'out.GTX'
@@ -87,7 +88,7 @@ class Lifecycle(unittest.IsolatedAsyncioTestCase):
             stage=Path(params['output'])
             self.assertNotEqual(stage,self.target)
             stage.write_bytes(b'edited')
-            data=dict(output=str(stage),source_sha256=digest(self.p.read_bytes()))
+            data=dict(output=str(stage),source_sha256=digest(self.p.read_bytes()),sha256=digest(b'edited'))
             (folder/'out.json').write_text(json.dumps(dict(result=data)))
             yield 42
         finally:
@@ -127,10 +128,27 @@ class Lifecycle(unittest.IsolatedAsyncioTestCase):
              patch.object(bg.proc,'GetExitCodeProcess',return_value=0):
             result=await bg.execute('gt_gtx_edit',self.args)
             self.assertEqual(result['output'],str(self.target))
+            self.assertEqual(result['project_file'],str(self.target))
+            self.assertTrue(result['output_project_id'].startswith('P'))
             self.assertEqual(self.target.read_bytes(),b'edited')
             with self.assertRaises(ValueError):
                 await bg.execute('gt_gtx_edit',self.args)
             self.assertEqual(self.p.read_bytes(),b'original')
+
+    async def test_invalid_copy_not_published(self):
+        @contextmanager
+        def corrupted(folder,station):
+            with self.fake(folder,station) as handle:
+                path=json.loads((folder/"in.json").read_text("utf8"))["params"]["output"]
+                Path(path).write_bytes(b"unexpected")
+                yield handle
+        wait=bg.event.WaitForSingleObject
+        with patch.object(bg,"_job",corrupted),patch.object(bg.event,"WaitForSingleObject",
+                side_effect=lambda h,t: bg.wc.WAIT_OBJECT_0 if h==42 else wait(h,t)), \
+             patch.object(bg.proc,"GetExitCodeProcess",return_value=0):
+            with self.assertRaisesRegex(ValueError,"副本文件或版本"):
+                await bg.execute("gt_gtx_edit",self.args)
+        self.assertFalse(self.target.exists())
 
     async def test_gtw_export_stays_offline(self):
         path=Path(__file__).resolve().parent/'samples'/'Sample1000.GTW'

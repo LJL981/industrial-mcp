@@ -4,7 +4,7 @@ import re
 import struct
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator, field_validator
 
 from gt_checks import rect, require
 from gt_identity import index
@@ -86,9 +86,57 @@ class PropertyChange(BaseModel):
     model_config = ConfigDict(extra="forbid")
     screen: str = Field(pattern=r"^[BW]-[1-9][0-9]{0,4}$")
     id: int = Field(ge=10000, le=10254, strict=True)
-    field: Literal["文本颜色", "图形颜色"]
+    field: Literal["文本颜色", "图形颜色", "OFF图形颜色", "ON图形颜色", "OFF边框色", "ON边框色", "字号", "字体", "水平对齐", "垂直对齐"]
     before: str = Field(min_length=1, max_length=32)
-    after: str = Field(pattern=r"^[0-9A-Fa-f]{6}$")
+    after: str = Field(min_length=1,max_length=32)
+
+    @field_validator("after", mode="before", json_schema_input_type=str | list[int])
+    @classmethod
+    def color_input(cls, value, info):
+        """Normalize only new RGB values. Source strings are exact concurrency guards."""
+        if not info.data.get("field") or info.data["field"] in TEXT_OPTIONS:
+            return value
+        if isinstance(value, str) and len(value) <= 64:
+            text = value.strip()
+            match = re.fullmatch(r"(?:#|0[xX])?([0-9a-fA-F]{6})", text)
+            if match:
+                return match[1]
+            wrapped = re.fullmatch(r"(?i:RGB)\s*\((.*)\)", text)
+            triple = wrapped[1].strip() if wrapped else text
+            if re.fullmatch(r"[0-9]{1,3}(?:\s*,\s*[0-9]{1,3}){2}", triple):
+                value = [int(x) for x in triple.split(",")]
+        if isinstance(value, list) and len(value)==3 and all(type(x) is int and 0<=x<=255 for x in value):
+            return bytes(value).hex().upper()
+        raise ValueError("after 需 RRGGBB、#RRGGBB、0xRRGGBB、RGB(r,g,b)、r,g,b 或三个 0~255 整数的数组")
+
+    @model_validator(mode="after")
+    def values(self):
+        if self.field in TEXT_OPTIONS:
+            allowed = TEXT_OPTIONS[self.field]
+            require(self.before in allowed and self.after in allowed,"不支持的文字属性值")
+            if self.field=="字体":
+                require(self.before[:2]==self.after[:2],"点阵字体限同一规格")
+        else:
+            require(re.fullmatch("[0-9A-Fa-f]{6}",self.after),"颜色需六位 RGB")
+        return self
+
+
+TEXT_OPTIONS = {
+    "水平对齐":("左","中","右"), "垂直对齐":("上","中","下"),
+    "字号":tuple("8 9 10 11 12 14 16 18 20 22 24 26 28 36 48 72 128 240".split()),
+    "字体":tuple(f"{n}点阵{style}" for n in (12,16) for style in ("标准","高质量明朝","高质量黑体"))
+}
+
+
+SWITCH_FIELDS = ("OFF图形颜色","ON图形颜色","OFF边框色","ON边框色")
+
+
+def state_field(fields, field):
+    if field.startswith("ON"):
+        children = fields.get("子记录",[])
+        require(len(children)==1 and children[0].get("种类")=="条件 ON","ON 状态异常")
+        return children[0],field[2:]
+    return fields,"文本/数值尺寸(高)" if field=="字号" else field.removeprefix("OFF")
 
 
 def rgb(value):
@@ -102,6 +150,10 @@ def rgb(value):
         "青绿": "00ffff",
         "紫红": "ff00ff",
     }
+    if isinstance(value,str):
+        m = re.fullmatch(r"([0-9]{1,3}, *[0-9]{1,3}, *[0-9]{1,3})\(([0-9]{1,3})\)",value)
+        if m and int(m[2])<=255:
+            value = m[1]
     if value in names:
         return names[value]
     require(
@@ -116,7 +168,7 @@ def rgb565(value):
     return r >> 3, g >> 2, b >> 3
 
 
-def prepare(items, changes):
+def prepare(items, changes, *, multi=False):
     require(1 <= len(changes) <= 160, "每批需要 1 至 160 项")
     catalog = index(items)
     targets = {}
@@ -124,12 +176,13 @@ def prepare(items, changes):
         key = c.screen, str(c.id)
         prefix = f"{c.screen} {c.id} "
         require(
-            key not in targets and key in catalog and int(c.screen[2:]) <= 32767,
+            (key not in targets or (multi and all(t.field!=c.field for t in targets[key])))
+            and key in catalog and int(c.screen[2:]) <= 32767,
             prefix + "编号不存在或重复",
         )
         obj = catalog[key]
         f = obj["fields"]
-        if c.field == "文本颜色":
+        if c.field=="文本颜色" or c.field in TEXT_OPTIONS:
             require(obj["kind"] == "注释显示(简单)", prefix + "仅支持简单注释文字色")
         else:
             sub = f.get("子记录", [])
@@ -142,13 +195,26 @@ def prepare(items, changes):
                 and sub[0].get("图形") == SHAPE,
                 prefix + "仅支持双状态 Rect_12 开关 OFF 填充色",
             )
-        require(f.get(c.field) == c.before, prefix + "原值不匹配")
-        rgb(c.before)
-        targets[key] = c
+        if c.field in SWITCH_FIELDS:
+            require(obj["kind"]=="画面切换开关" and f.get("切换目标指定")=="固定值"
+                    and f.get("画面编号","").isdecimal(),prefix+"仅适配固定画面切换")
+        state,field=state_field(f,c.field)
+        if not c.field.endswith("对齐"):
+            require(state.get(field)==c.before, prefix+"原值不匹配")
+        if c.field=="字号":
+            require(f.get("字体")=="轮廓",prefix+"仅适配轮廓字号")
+        if c.field not in TEXT_OPTIONS:
+            rgb(c.before)
+        if multi:
+            targets.setdefault(key,[]).append(c)
+        else:
+            targets[key] = c
     return targets
 
 
 def changed(c):
+    if c.field in TEXT_OPTIONS:
+        return c.before!=c.after
     return rgb565(rgb(c.before)) != rgb565(c.after)
 
 
@@ -158,6 +224,12 @@ def slots(group, starts, c, tone, *, saved=False):
     require(0 <= k < len(starts), prefix + "组内找不到目标编号")
     j = starts[k]
     end = starts[k + 1] if k + 1 < len(starts) else len(group)
+    return record_slots(group, j, end, c, tone, saved=saved)
+
+
+def record_slots(group, j, end, c, tone, *, saved=False):
+    prefix = f"{c.screen} {c.id} "
+    require(u32(group,j+22)==c.id, prefix+"记录编号不符")
     obj = group[j:end]
 
     def matches(pos):

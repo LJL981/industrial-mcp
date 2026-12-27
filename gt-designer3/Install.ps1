@@ -1,5 +1,5 @@
 [CmdletBinding()]
-param([string]$PythonExe = '',
+param([string]$PythonExe = '', [string]$From = '', [string]$InspectConfig = '',
     [ValidatePattern('^[a-zA-Z0-9_-]{1,48}$')][string]$Client = 'default',
     [ValidateSet('Auto','Lite','Standard','Full')][string]$Mode)
 $ErrorActionPreference = 'Stop'
@@ -41,5 +41,7 @@ if (-not $PythonExe) { throw 'CPython 3.12 x64 was not found. Install Python 3.1
 Write-Output "Using $PythonExe"
 $options = @("--client=$Client")
 if ($Mode) { $options += "--profile=$Mode" }
+if ($From) { $options += "--from=$((Resolve-Path -LiteralPath $From).ProviderPath)" }
+if ($InspectConfig) { $options += "--inspect-config=$((Resolve-Path -LiteralPath $InspectConfig).ProviderPath)" }
 & $PythonExe -I -B -X utf8 (Join-Path $root 'bootstrap.py') @options
 if ($LASTEXITCODE -ne 0) { throw "Installation or self-test failed (exit $LASTEXITCODE). See README.md." }

@@ -1,22 +1,64 @@
-# 三菱 GT Designer3 MCP 0.9.0 | Mitsubishi GOT Engineering Tools
+# 三菱 GT Designer3 MCP 0.9.27 | Mitsubishi GOT Engineering Tools
 
-[操作说明](MANUAL-0.9.0.md) · [版本记录](V0.9.0-PLAN.md) · [盲测指南](BLIND-TEST.md)
+[操作说明](MANUAL-0.9.27.md) · [版本记录](V0.9.27-PLAN.md) · [盲测指南](BLIND-TEST.md)
+
+[![版本](https://img.shields.io/badge/version-0.9.27-176B87)](V0.9.27-PLAN.md) ![Windows](https://img.shields.io/badge/Windows-x64-0078D4) ![Python](https://img.shields.io/badge/Python-3.12-3776AB)
+
+本地 stdio 服务通过磁盘工程和隔离副本读取、修改并核验三菱 GOT 工程。以 GOT2000 和 GOT3000 为主，保留 GOT1000 查询。未保存的前台内容不在磁盘快照中。
+
+The local stdio server inspects saved GOT projects and applies explicit changes to isolated copies. It returns native checks, screenshots and verifiable differences. The caller chooses the design and authorizes each change.
+
+[快速开始](#快速开始) · [完整清单与独立复核](#完整清单与独立复核) · [安装和切换](#安装和切换) · [原位属性和布局](#v0927-原位属性和布局) · [职责范围](#本版职责和迁移)
+
+## 快速开始
+
+把完整 Windows 离线包解压到新目录。安装 WorkBuddy 配置时执行 `Install.cmd --client workbuddy --profile full`。升级可用 `Install.cmd --from "D:\旧安装目录" --client workbuddy`。安装器只生成配置，保留现有客户端条目。备份后合并 `profiles/client-workbuddy.mcp.json` 的 gt_designer3 节点，重连后由客户端直接调用 gt_status 核对版本。
+
+- 写入后检查 `verification`、`review_count` 和 `delivery_ready`。旧任务如有未决窗口尺寸亦需复核。只有 verified 且 delivery_ready=true 才完成对应范围的工程核验。仿真、联锁及现场安全另行确认。
+- GTY/GTX 布局和 GTX 普通属性传 `previews=true` 可合并原厂前后 PNG、对象表、检查和 differences.json。GTY SW_03 点动位开关的字号、文本颜色需明确同意 ON/OFF 联动并传 `linked_states=true`。
+- `match_status=ambiguous` 时明确目标。长响应按 next_offset 续读或从 result_file 获取本次请求明细。启动超时仅在 retryable=true 时按提示恢复，禁止重放结果未知的写入。
+
+配色前先向 gt_modify 或 gt_gtx_patch 传 dry_run=true 和显式配色清单，不传输出路径。只有 ready=true 才考虑正式提交。详见 [操作说明](MANUAL-0.9.27.md) 和 [原预检规则](V0.9.1-PLAN.md)。
 
 | 新版任务 | 推荐入口 |
 |---|---|
+| 交付可复查的整套明细 | gt_check 选 manifest，可传 reported_addresses 核对漏项、额外地址和重复次数 |
+| 副本逐项核验 | gt_compare 的 modified_id 传 output_project_id，另传 original_id 和原 changes。Full 也可用 gt_design_verify 核对全字段对象 CSV |
+| 独立原厂复查 | gt_check 选 native，要求全新检查时传 refresh=true，核对 cache_source 和任务号 |
+| GTY 可见标签 | 使用 samples/Sample3000Visible.GTY，或在 Standard、Full 下调用 gt_project_sample 并传 visible_label=true |
+| GTX 原位清单 | gt_check 选 editable 获取原值，gt_modify 传 auto_route=true、dry_run=true |
+| GTY 基本画面布局 | gt_modify 使用原厂画布尺寸和编号，gt_preview 复核副本 |
+| 自动字号和文字余量对比 | gt_check 选 text_metrics，language 默认 all，传旧工程 baseline 对比余量，issues_only 只列负余量 |
+| 最小间距、疑似遮挡和版本对比 | gt_check 或 gt_geometry_check 选 clearance / coverage，显式传 min_gap，旧版传 baseline |
 | 多画面定位、读取与截图 | gt_screen_read 和 gt_preview 的 screen 支持数组 |
-| 汇总、中文参考字宽、共享注释 | gt_check 的 inventory、text_metrics 和 languages |
+| 汇总、多语言文字余量、共享注释 | gt_check 的 inventory、text_metrics 和 languages |
 | 单窗口几何与布局 | gt_geometry_check 传 screen，gt_modify 单独传一个 W 窗口的清单 |
 | 共享注释批量修改与比较 | gt_modify 显式 shared=true，gt_compare 显式 languages=true |
 | 带历史警告的配色 | 默认拒绝，allow_existing 的适用条件见操作说明 |
 
-Windows x64，CPython 3.12 x64，MCP stdio。使用原厂功能需有匹配的 GT Designer3 安装。工程只读查询与副本编辑共用同一套后台执行核心。参见 [版本计划与验证范围](V0.9.0-PLAN.md)。
+Windows x64，CPython 3.12 x64，MCP stdio。使用原厂功能需有匹配的 GT Designer3 安装。工程只读查询与副本编辑共用同一套后台执行核心。参见 [版本计划与验证范围](V0.9.27-PLAN.md)。
+
+## 完整清单与独立复核
+
+所有档位均支持用下列参数调用 `gt_check`。示例用于已登记的 GTX。省略输出目录时由服务创建新目录。只需导出时省略 `reported_addresses`。
+
+```json
+{"project_id":"<project_id>","mode":"manifest","include_languages":true,"reported_addresses":["M100","D200"]}
+```
+
+- 先检查 `complete`、文件哈希及计数，地址核对另看 `address_check.match`。CSV 和 JSON 覆盖所有已导出的记录。未匹配的引用次数和涉及的目标数分别统计，不能由此判定跳转失效。
+- 修改后使用 `output_project_id`，按原清单逐项核对 `plan_matched`、`actual_changes`、`review_required`。导出字段无法确认的项目另查原厂证据。原厂检查命中 `cache_source=receipt` 表示已保存的任务结果。需要新检查时传 `refresh=true`，旧回执仍可查询。
+- 同一服务进程可将最近一次 GTX 原位预检的原件证据用于相同参数的下一次写入，最多 120 秒、24 MiB、一次。始终复查源文件、冷重开和原厂结果。用 `gt_status(timings=true)` 分开查看工具、检查模式和汇总耗时，统计不包含本次查询。
+
+**只读测试提示词**
+
+> 请仅用 GT Designer3 MCP 读取指定的磁盘工程。先报告版本、模式和工程指纹。导出完整清单并核对各表计数与哈希，单列未匹配的画面引用和无法解析的记录。执行一次原厂数据检查，说明来源和结果路径。不要修改工程、操作用户窗口或连接实体设备。
 
 ## 升级与故障排查
 
-修复 CSV 长路径回读截断。gt_gtx_patch 与 gt_modify 的配色后台任务提供调用编号和阶段计时。即使 MCP 请求正常返回也要检查 ok。失败时保留 call_id、stage 和 error_code，按 hint 处理，避免更换入口重复写入。[上一版适配范围](V0.8.3-PLAN.md)。
+修复 CSV 长路径回读截断。gt_gtx_patch 与 gt_modify 的配色后台任务提供调用编号和阶段计时。即使 MCP 请求正常返回也要检查 ok。失败时保留 call_id、stage 和 error_code，按 hint 处理，避免更换入口重复写入。[历史适配范围](V0.8.3-PLAN.md)。
 
-使用完整离线包升级，解压到新的可写目录后执行 `.\Upgrade.ps1 -From 'D:\原安装目录'`。按生成的配置切换客户端，重连后用 gt_status 验证 0.9.0。无需给其他智能体提供客户工程或测试脚本。
+使用完整离线包升级，解压到新的可写目录后执行 `.\Upgrade.ps1 -From 'D:\原安装目录'`。按生成的配置切换客户端，重连后用 gt_status 验证 0.9.27。无需给其他智能体提供客户工程或测试脚本。
 
 ### 型号与分辨率
 
@@ -63,7 +105,7 @@ gt_check 原厂检查和 gt_project_audit 的 display 返回可读取的原厂�
 - 一键自检可用安装目录的 .\.venv\Scripts\python.exe -B -X utf8 selftest.py。检查 stdio、注册、错误处理、脱敏和离线查址。原厂编辑器版本见 installed；没有原厂编辑器时离线自检仍可能通过。
 - 并行升级时将新版解压到新的可写目录，执行 .\Upgrade.ps1 -From 'D:\GT旧版'。仅迁移已保存的模式并生成新示例，不覆盖旧安装或脚本。此前无模式配置时默认生成 Full。客户端切换到新示例后重连并核对版本。回退时切回旧条目。
 - 卸载前断开该安装的所有客户端，移除对应服务条目，执行 .\Uninstall.ps1 -WhatIf 预览，执行 .\Uninstall.ps1 回收由安装器创建的独立 .venv。保留配置、源码、缓存、诊断与工程成果。不要把个人资料或工程放入 .venv。
-- [跨智能体盲测清单](BLIND-TEST.md) 仅用于验收，实际外部智能体成绩尚未取得。旧版说明书仅供原接口参考。
+- [跨智能体盲测清单](BLIND-TEST.md) 包含 V0.9.27 的 WorkBuddy 增量题与评分表。上一轮 V0.9.20 的盲测结果不计入本版。新版实测与待测范围见 [版本记录](V0.9.27-PLAN.md)。
 
 ## 安装和切换
 
@@ -100,13 +142,13 @@ gt_task          {"task_id":"T…"}
 
 - gt_project_info 为磁盘文件生成标识，按扩展名提示系列。它不验证文件格式，未保存的编辑器内容不在其中。文件变化后须重新获取标识。
 - gt_screen_list 列出有对象记录的画面，GTW 额外包含识别到的空画面。gt_screen_read 和 gt_lookup 支持 summary、normal、full 及 offset、limit 分页，limit 为 1 至 1000。GTW 仅识别部分 GS 属性，GTX 与 GTY 首次读取可能启动隔离导出。精确查地址需 device=true。gt_compare 传 original_id、modified_id，按画面和编号比较导出记录，不代表完整工程等价。
-- gt_check 生成原厂检查和对象表。gt_preview 传 project_id、screen，仅支持 GTX 原厂截图。gt_modify 仅对支持的 GOT2000 GTX 执行明确清单。下例只说明格式，先用 full 核对对象与原值，宽高必须是实际分辨率。颜色批次每项使用 screen、id、field、before、after，规则同 gt_gtx_patch。两种操作不混批。GTW 和 GTY 编辑请用 Standard 或 Full 中对应的 gt_project 系列原有接口。
+- gt_check 生成原厂检查和对象表。gt_preview 传 project_id、screen，支持 GTX 和 GTY 原厂截图。gt_modify 支持 GTX 的明确清单和 GTY 基本画面矩形及限定的位开关联动属性。下例只说明格式，先用 full 核对对象与原值，宽高必须是实际分辨率。颜色批次每项使用 screen、id、field、before、after，规则同 gt_gtx_patch。两种操作不混批。GTW 编辑及 GTY 其他操作请用 Standard 或 Full 中对应的 gt_project 系列原有接口。
 
 ```json
 {"project_id":"P…","width":800,"height":480,"changes":[{"screen":"B-2","id":10001,"before":[20,30,80,40],"after":[24,30,80,40]}]}
 ```
 
-- gt_check、gt_preview 和 gt_modify 默认等待结束，支持 MCP 进度通知。相同版本和输入重复提交时返回进度或已存结果。gt_task 跨连接查询，cancel=true 请求取消正在执行的隔离任务，需再查最终状态。连接中断后可重新提交原参数取回标识。未发布且中断、取消或忙碌时可显式增加 resume=true，从头安全重跑该操作，不从编辑器中间步骤继续。已有输出禁止覆盖。校验失败不能自动重试。原有 Full 工具保留原错误和输出约定。
+- gt_check、gt_preview 和 gt_modify 默认等待结束，支持 MCP 进度通知。相同版本和输入重复提交时返回进度或已存结果。gt_task 跨连接查询，cancel=true 请求取消正在执行的隔离任务，需再查最终状态。连接中断时优先用任务号查询。只读检查或预览须在 retryable=true 时按提示等待并显式恢复。写入仅在明确未下发且允许恢复的 BUSY 情况下可恢复，结果未知时禁止重放。已有输出禁止覆盖。校验失败不能自动重试。原有 Full 工具保留原错误和输出约定。
 - 查看 ok、state、error_code 与 next_tool。done 表示操作完成，仍需查看 errors、warnings、detail。GTW 原厂检查项计数与错误数不同。无论哪种模式均不推断现场安全性。
 - 本机当前用户的 %LOCALAPPDATA%\GTDesigner3-MCP\v07 保存路径、指纹、对象表、回执与输出副本，同一 Windows 用户的客户端共享。对象导出缓存复用一小时，回执和副本持久保留。涉及客户数据，勿随安装包分发。归档输出后再清理，清理后原标识或回执可能失效。
 
@@ -132,10 +174,12 @@ MCP 负责读取工程、执行明确的编辑指令、隔离原厂软件、检�
 | `gt_design_apply`、`gt_design_update` | 已移除。明确的属性变更使用 `gt_gtx_patch`，位置或尺寸使用 `gt_gtx_batch_layout`。没有自动整机换肤或底图替换接口 |
 | `gt_footer_review`、`gt_gtx_footer` | 已移除。用对象统计查看调用关系，用 `gt_id_review` 核对编号。八键页脚模板及其特殊编号处理不再提供 |
 | `gt_design_analyze` | 保留旧名。传入 `export` 统计对象、图片矩形和调用目标。可同时传入 `width` 和 `height` 判断是否存在全屏矩形或图像，省略时 `full_background` 为 null |
-| `gt_design_verify` | 保留旧名。比较 `original` 和 `modified` 两份原厂全字段、全部画面对象表。仅允许所选 `screens`（默认全部）的简单注释文字色或开关主记录图形颜色变化。旧版底图替换或其他布局改变不在允许范围内 |
+| `gt_design_verify` | 保留旧名。比较 `original` 和 `modified` 两份原厂全字段、全部画面对象表。省略 changes 时沿用简单注释文字色和开关主记录图形颜色规则。传 changes 时按显式属性或矩形清单核验，GTY 文本需 linked_states=true。对齐另查原生记录 |
 | `gt_design_preview` | 保留旧名。按 `path`、`expected_sha256`、新目录 `output` 和可选 `screens` 从原厂编辑器导出 PNG。Pillow 仅将原厂截图转换成 PNG。预览可能包含编辑器示例值 |
 
 ## 按明确属性写入 GTX 副本
+
+简单注释可参见 [V0.9.27 原位属性和布局](#v0927-原位属性和布局)，适合内部编号不连续的画面。以下示例采用默认组粘贴模式。
 
 先用 `gt_project_audit` 获取保存版工程的 `source_sha256` 及原厂对象表。以下为 `gt_gtx_patch` 的参数示例，编号、原值和源文件摘要须与实际工程一致。输出使用一个不存在的无扩展名目录。
 
@@ -151,9 +195,9 @@ MCP 负责读取工程、执行明确的编辑指令、隔离原厂软件、检�
 }
 ```
 
-- 写入适配中文 GOT2000 1.410.0.3，每批 1 至 160 项，最多 64 个目标画面，每个画面内同一对象只能出现一次。涉及原生组读写的画面需符合已验证的记录结构，内部编号从 10000 连续递增，最多 255 个对象。编号有缺口、原值不符、记录不匹配时停止。
-- `文本颜色` 仅支持简单注释。`图形颜色` 仅支持已适配的双状态 Rect_12 开关和画面切换开关的 OFF 填充。原值按对象表原文传入，目标值为六位 RGB，不含井号。按原厂 RGB565 精度比较，等效值跳过写入。实际保存颜色见 `verified.changes`。
-- 仅在独立窗口站处理临时副本。默认前后原厂检查均须零错误、零警告。显式 allow_existing=true 仅放行非目标画面完全一致的 GT_W00001、GT_W00002。保存后关闭并重开，回读目标属性，核对已导出对象、编号、坐标、动作、权限、状态子记录及 JPEG 原始字节、像素和位置。原厂窗口调用尺寸暂时导出为 1×1 的差异单列在 `verified.review_sizes` 中。核验失败不发布。CSV 比较本身无法验证图片字节、外部脚本或现场行为。
+- 默认组粘贴模式适配中文 GOT2000 1.410.0.3，每批 1 至 160 项，最多 64 个目标画面，每个画面内同一对象只能出现一次。涉及原生组读写的画面需符合已验证的记录结构，内部编号从 10000 连续递增，最多 255 个对象。编号有缺口、原值不符、记录不匹配时停止。
+- `文本颜色` 仅支持简单注释。`图形颜色` 仅支持已适配的双状态 Rect_12 开关和画面切换开关的 OFF 填充。原值按对象表原文传入，目标可用六位 RGB、#RRGGBB、0xRRGGBB、RGB(r,g,b)、逗号分隔三整数或三整数数组。按原厂 RGB565 精度比较，等效值跳过写入。实际保存颜色见 `verified.changes`。
+- 默认组粘贴模式在独立窗口站处理临时副本。默认前后原厂检查均须零错误、零警告。显式 allow_existing=true 仅放行非目标画面完全一致的 GT_W00001、GT_W00002。保存后关闭并重开，回读目标属性，核对已导出对象、编号、坐标、动作、权限、状态子记录及 JPEG 原始字节、像素和位置。原厂窗口调用尺寸暂时导出为 1×1 的差异单列在 `verified.review_sizes` 中。核验失败不发布。CSV 比较本身无法验证图片字节、外部脚本或现场行为。
 - 输出含 `project.GTX`、`receipt.json`、`before` 和 `after` 下的原厂对象表及检查记录。`previews=true` 另导出所选页面的原厂截图。将本次输出用作下次输入时，校验工程摘要、回执版本、编辑器版本和报告摘要后复用基线，缺失或摘要不一致时重新导出。旧版 `design.json` 不参与复用。
 - 本机隔离测试使用 29 画面、1,334 对象的 GTX 副本。修改一处简单注释和一处开关填充，含冷重开、原厂检查与单页截图，单次调用 28.55 秒。另一次按当前原值传入相同目标值，复用基线且不截图，用时 19.77 秒，输出与输入的工程摘要一致。两个场景的操作不同。
 
@@ -351,3 +395,57 @@ codex mcp add gt_designer3 -- "$PWD\.venv\Scripts\python.exe" -X utf8 "$PWD\serv
 ```
 
 注册路径为绝对路径。移动目录或更换 Python 后需重建环境并更新注册。移除注册使用 codex mcp remove gt_designer3。
+
+### V0.9.27 原位属性和布局
+
+先调用 `gt_status` 核对版本，使用 `gt_project_info(path)` 获取已保存工程的 `project_id`。写入只针对隔离副本，交付前须核实验证状态。操作参数由调用方提供，不推断风格和业务意图。
+
+| 系列 | 建议入口 | 核验范围 |
+|---|---|---|
+| GOT2000 1.410.0.3 中文 GTX | `gt_check(mode="editable")` 列出原位候选及对象表原值，`gt_modify` 按清单预检和写入 | 原位属性核对对象表、原厂组、检查记录、共享表和 JPEG，支持基本画面或单个窗口 |
+| GOT3000 1.411.0.0 GTY | `gt_preview` 获取原厂 PNG，`gt_modify` 对带编号的基本画面控件执行矩形清单 | 画布尺寸、对象编号、计划矩形、全部导出字段及原厂检查，保存后冷重开。SW_03 点动位开关支持联动字号和文本色，GTY 窗口布局未开放 |
+| GOT1000 GTW | 沿用现有离线查询及原有工程接口 | 本次仅基础回归 |
+
+#### GTX 原位修改
+
+每批 1 至 32 项。原位模式可指定同一对象的多个不同属性，每个字段只提交一次。ID 10000 至 10254，原厂组最多 255 条记录。基本画面可跨页，窗口只允许单窗口内的简单注释。默认组粘贴模式仍拒绝非连续编号。原位模式按记录实际 ID 核验。显示工具栏和坐标工具栏须可用，目标应在视口内且矩形唯一。按页读取原厂缩放和窗口 DPI，未识别的属性结构或视口将停止写入。
+
+| 对象 | field | before 和 after |
+|---|---|---|
+| 简单注释 | 文本颜色 | 原值按对象表原文，目标为六位 RGB，按 RGB565 核验 |
+| 轮廓简单注释 | 字号 | 字符串，须为原厂可选字号，如 "16" 到 "18" |
+| 点阵简单注释 | 字体 | 同一规格的 12 或 16 点阵标准、高质量明朝、高质量黑体 |
+| 简单注释 | 水平对齐、垂直对齐 | 分别取左、中、右或上、中、下。对象表不含对齐字段，预检核对原厂记录 |
+| 固定目标的双状态 Rect_12 画面切换开关 | OFF图形颜色、ON图形颜色、OFF边框色、ON边框色 | 原值保留原厂括号内索引，目标为六位 RGB。各状态独立核对 |
+
+简单注释要求固定引用和独立属性。点阵字体编辑若引起同一注释的字形标志连带变化，仅对核实的标志恢复原共享表，再验证全部共享表以及修改后局部字体。任何计划外差异均阻止发布。图形库配色及共享注释另行提交。
+
+先用 `gt_check` 传 `mode="editable"` 和可选 `screen`，按 `next_offset` 翻页。统计仅含对象表有原值的候选，未检查属性框、警告或原厂组。以下为 `gt_modify` 预检示例，须替换实际编号和原值。
+
+```json
+{"project_id":"<project_id>","auto_route":true,"dry_run":true,"changes":[{"screen":"B-7","id":10009,"field":"字号","before":"16","after":"18"}]}
+```
+
+- `auto_route=true` 根据显式字段选择路径。普通「图形颜色」沿用组粘贴，其他支持的属性走原位路径。不可与 `in_place` 同传。Full 的 `gt_gtx_patch` 直接使用 `in_place=true`，正式提交须指定新目录。
+- 先看 `ready`。为 false 时查看 `items`、`blockers`，不得重复或自动放宽警告。为 true 且已获授权时，按 `next_tool` 和 `next_args` 发送正式请求。只读预检不会验证每个编辑窗口。
+- 默认要求零错误和零警告。`allow_existing=true` 仅允许非目标画面既有 GT_W00001 和 GT_W00002。仅限原位操作，另显式启用 `allow_unrelated=true` 可允许同页其他对象的 GT_W00001，需唯一编号、类型、矩形及报告内容吻合。目标自身、无法归属或同页重叠均拦截。写入前后全部检查项含重复次数必须一致。
+- 核对 `receipt.json` 中的 `verified.changes`、`native_records`、`calibration`、`shared_tables_verified`、`restored_font_groups`、`jpeg`、`cold_reopen`。用工具返回的 `elapsed_seconds` 看单次执行耗时，`edit_steps` 和 `steps` 分别记录独立桌面编辑和独立窗口站核验。
+
+#### GTY 布局
+
+以下适用于安装包内原始 `samples/Sample3000.GTY`。先预检，再按授权使用 `next_args`。输出为新的 `copy.GTY`。Full 入口沿用 `gt_gtx_batch_layout`，GTY 输出必须与输入同扩展名。
+
+```json
+{"project_id":"<project_id>","width":1920,"height":1080,"dry_run":true,"changes":[{"screen":"B-2","id":10000,"before":[82,82,129,65],"after":[112,92,144,72]}]}
+```
+
+布局预检只验证静态清单。写入时核对原厂逻辑分辨率，冷重开并检查导出字段。用输出 `output_project_id` 调用 `gt_preview`，传 `screen="B-2"`。请单独复核触摸区域、联锁和设备动作。
+
+### 默认组粘贴模式的配色预检
+
+调用 gt_modify 或 gt_gtx_patch 时传 dry_run=true。若 items 中出现 NONCONTIGUOUS_IDS，请停止该页配色写入，保留原始编号。diagnostic 只描述本次原厂对象组。整批判断仍以 ready 为准。
+
+- records 为记录数，record_number 是从 1 开始的组内位置。first_expected 和 first_actual 标出首次偏离连续顺序的编号。
+- missing_count 统计从 10000 到实际最大编号间未出现的编号数，并不表示丢失了控件。reordered 表示编号未按升序排列。
+- PROPERTY_MATCH 表示按编号定位后原色记录匹配，PROPERTY_MISMATCH 表示颜色或记录结构不符。ID_ABSENT 表示未找到编号，INVALID_GROUP 表示组格式或编号异常。图形库配色仅定位编号，返回 ID_ONLY。
+- 即使原色匹配，eligible 仍为 false。重新粘贴可能改变编号，禁止自动重排或切换前台。

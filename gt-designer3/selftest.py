@@ -1,6 +1,7 @@
 """Run a local stdio handshake and an offline GOT1000 address lookup. No editor writes."""
 import asyncio
 import json
+import os
 from pathlib import Path
 import sys
 from tempfile import TemporaryDirectory
@@ -16,8 +17,9 @@ def require(ok, message):
 
 
 async def verify():
-    cfg = StdioServerParameters(command=sys.executable, args=["-B","-X","utf8",str(ROOT/"server.py")])
     with TemporaryDirectory(prefix="gt_mcp_smoke_") as tmp:
+        cfg = StdioServerParameters(command=sys.executable, args=["-B","-X","utf8",str(ROOT/"server.py")],
+                                    env={**os.environ,"LOCALAPPDATA":tmp})
         async with stdio_client(cfg) as (r,w), ClientSession(r,w) as c:
             await c.initialize()
             async def call(name,**kw):
@@ -26,13 +28,17 @@ async def verify():
                 return result.structuredContent or json.loads(result.content[0].text)
             st=await call("gt_status")
             names={t.name for t in (await c.list_tools()).tools}
-            require(st.get("version")=="0.9.0", "Unexpected MCP version")
+            require(st.get("version")=="0.9.27", "Unexpected MCP version")
             require(len(names)==52 and {"gt_gtx_patch","gt_project_export","gt_xref"} <= names, "Tool mismatch")
             bad = await call("gt_gtx_patch", path=str(Path(tmp)/"missing.GTX"),
                              output=str(Path(tmp)/"unused"),expected_sha256="0"*64,
                              changes=[dict(screen="B-1",id=10000,field="OFF图形库配色",before="蓝色",after="红色")])
             require(bad.get("ok") is False and bad.get("stage")=="preflight" and
                     len(bad.get("call_id",""))==32 and bad.get("error_code"),"Patch diagnostic missing")
+            visible=await call("gt_project_sample",output=str(Path(tmp)/"demo.GTY"),visible_label=True)
+            sample=await call("gt_project_info",path=visible["project_file"])
+            require(visible["visible_label"] and visible["output_project_id"]==sample["project_id"]
+                    and visible["sha256"]==sample["sha256"],"GTY sample registration failed")
             demo=Path(tmp)/"demo.GTW"
             csv=Path(tmp)/"objects.csv"
             await call("gt_project_sample",output=str(demo))
@@ -49,7 +55,6 @@ async def verify():
 
 
 async def profiles():
-    import os
     with TemporaryDirectory(prefix="gt_profiles_") as folder:
         for mode,count in [("lite",10),("standard",26),("full",52)]:
             cfg=StdioServerParameters(command=sys.executable, args=["-B","-X","utf8",str(ROOT/"server.py"),"--profile",mode],
@@ -64,10 +69,25 @@ async def profiles():
                     return result.structuredContent or json.loads(result.content[0].text)
                 st=await query("gt_status")
                 require(st["profile"]==mode and st["tools"]==count,mode)
+                require(st["version"]=="0.9.27" and st["response_chars"]>=2000,"Status mismatch")
+                params=next(t.inputSchema["properties"] for t in tools if t.name=="gt_modify")
+                require({"previews","linked_states"}<=params.keys(),"Stale tool schema")
+                schemas={t.name:t.inputSchema["properties"] for t in tools}
+                require({"refresh","include_languages","reported_addresses","output"} <= schemas["gt_check"].keys()
+                        and {"changes","linked_states"} <= schemas["gt_compare"].keys(), "Verification schema missing")
+                if mode=="full":
+                    require("auto_page" in schemas["gt_gtx_compare"] and "changes" in schemas["gt_design_verify"]
+                            and "visible_label" in schemas["gt_project_sample"], "Full schema missing")
                 project=await query("gt_project_info",path=str(ROOT/"samples/Sample1000.GTW"))
                 pid=project["project_id"]
                 summary=await query("gt_check",project_id=pid,mode="summary")
                 require(summary["resolution"]==[640,480] and summary["recognized_screens"]==2,str(summary))
+                manifest=await query("gt_check",project_id=pid,mode="manifest",reported_addresses=["M100"])
+                require(manifest.get("complete") and manifest["address_check"]["match"] and
+                        Path(manifest["manifest"]).is_file(),str(manifest))
+                status=await query("gt_status",timings=True)
+                require(status["check_timings"]["manifest"]["calls"]==1
+                        and status["timing_summary"]["excludes_current_call"],"Manifest timing missing")
                 if mode!="lite":
                     addresses=await query("gt_address_summary",source=pid)
                     require(addresses["total"]==1,str(addresses))
