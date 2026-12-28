@@ -40,8 +40,15 @@ def _summary(data):
     """Keep verdicts and counts. Large collections, especially next_args, stay atomic."""
     out = {}
     for key, value in data.items():
-        if key in ("summary", "verified", "checks", "before", "after", "addresses",
-                   "navigation", "verification", "counts", "address_check") and isinstance(value, dict):
+        if key == "timing_delta" and isinstance(value, dict):
+            # Keep the interval summary even when many check modes exceed Lite's budget.
+            out[key] = {k: v for k, v in value.items() if k not in ("tools", "checks")}
+            for name in ("tools", "checks"):
+                if name in value:
+                    out[key][name + "_count"] = len(value[name])
+        elif key in ("summary", "verified", "checks", "before", "after", "addresses",
+                   "navigation", "verification", "counts", "address_check", "timing_summary",
+                   "check_evidence", "authorization_required") and isinstance(value, dict):
             out[key] = _summary(value)
         elif isinstance(value, (dict, list)) and len(_json(value)) > 280:
             out[key + "_count"] = len(value)
@@ -82,12 +89,15 @@ def _limited(data, args, text, budget):
     if len(_json(base)) > budget - 100:
         # Unusually large metadata. Never pass a partial write plan as next_args.
         keys = ("ok state error_code retryable ready dry_run delivery_ready verification "
+                "stage dispatched write_attempted field csv_failure startup_phase startup_wait timing_summary timing_delta "
+                "call_id checks authorization_required check_evidence "
                 "review_required review_count unexpected_fields actual_changes planned_changes "
                 "cold_reopen errors warnings blockers_count verification_scope "
-                "next_args_in_file total match_status next_offset call_id task_id stage "
+                "next_args_in_file total match_status next_offset task_id "
                 "version profile tools message hint output project_id output_project_id project_file sha256 source_sha256 "
                 "plan_status plan_matched replayed cache_source cache_age_seconds manifest manifest_sha256 "
-                "complete address_check counts timing_summary current_call_ms task_elapsed_seconds").split()
+                "complete address_check counts current_call_ms task_elapsed_seconds "
+                "preview_plan preview_evidence").split()
         trimmed = dict(info)
         for key in keys:
             if key in base and len(_json({**trimmed, key: base[key]})) < budget - 200:

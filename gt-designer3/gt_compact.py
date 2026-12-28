@@ -4,7 +4,7 @@ import gt_analysis as analysis
 from functools import wraps
 import time
 from datetime import datetime, timezone
-from typing import Literal
+from typing import Annotated, Literal
 
 from mcp.types import ToolAnnotations
 from pydantic import ConfigDict, Field
@@ -21,6 +21,17 @@ Detail = Literal["summary", "normal", "full"]
 
 class SharedEdit(CommentEdit):
     model_config = ConfigDict(extra="forbid")
+
+
+def preview_plan(changes, requested):
+    """Explain an explicit option without silently enabling extra work."""
+    paired = not any(isinstance(c, (SharedEdit, PaletteChange)) for c in changes)
+    summary = dict(supported=paired, requested=requested,
+                   screens=len({c.screen for c in changes if hasattr(c, "screen")}))
+    if paired:
+        summary["hint"] = ("新写入的逐页哈希见 differences.json 的 preview_pairs。旧回执查 before_preview 和 preview，勿重放写入。"
+                           if requested else "若需要前后原厂截图，预检时传 previews=true 并沿用获授权的 next_args。")
+    return summary
 
 
 def choose_route(changes):
@@ -176,14 +187,17 @@ def register(app, profile):
     @expose
     async def gt_compare(original_id: str, modified_id: str, offset: int=0, limit: int=size, languages: bool=False,
                          auto_page: bool=False, changes: list[PropertyChange | Placement] | None=None,
-                         linked_states: bool=False) -> dict[str, object]:
-        """原工程与 output_project_id 对比。传原 changes 严格核验所有导出字段，GTY 文本需 linked_states=true，检查 plan_matched/review_required。languages=true 单独比较 GTX 共享注释。"""
+                         linked_states: Annotated[bool, Field(description="仅 GTY 联动文字核验传 true。GTX 的 OFF 和 ON 图形颜色按原清单分别核验，省略此参数。")]=False) -> dict[str, object]:
+        """原工程与 output_project_id 对比。传原 changes 严格核验所有导出字段，GTY 文本需 linked_states=true，GTX 禁用此参数。检查 plan_matched/review_required。languages=true 单独比较 GTX 共享注释。"""
         if (languages and changes is not None) or (linked_states and changes is None):
             raise ValueError("清单不得混用共享注释比较，linked_states 须提供清单")
         if auto_page:
             limit = 1000
-        if store.get(original_id)["series"] != store.get(modified_id)["series"]:
+        series = store.get(original_id)["series"]
+        if series != store.get(modified_id)["series"]:
             raise ValueError("不能跨系列对比")
+        if linked_states and series != 3000:
+            raise Problem("INVALID_INPUT", "linked_states 仅适用于 GTY 联动文字。GTX 按原清单核验，请省略该参数。")
         if languages:
             import gt_background
             a,b = store.get(original_id),store.get(modified_id)
@@ -358,15 +372,18 @@ def register(app, profile):
                        width: int=0, height: int=0, screen: str="", object_id: int=0,
                        offset: int=0, limit: int=20, font: str="", pixel_size: int=0, auto_page: bool=False,
                        min_gap: int | None=None, baseline: str="", changes_only: bool=False,
-                       language: str="all", issues_only: bool=False, refresh: bool=False,
-                       output: str="", include_languages: bool=False, reported_addresses: list[str] | None=None) -> dict[str, object]:
+                       language: str="all", issues_only: bool=False,
+                       refresh: Annotated[bool, Field(description="仅 native 新检查。不得和 resume 同传，失败回执不能靠刷新绕过。")]=False,
+                       output: Annotated[str, Field(description="仅 manifest。省略则自动创建目录，指定时须是尚不存在的新目录。")]="",
+                       include_languages: Annotated[bool, Field(description="仅 GTX 的 manifest 清单可附共享注释。")]=False,
+                       reported_addresses: Annotated[list[str] | None, Field(description="仅 mode=manifest。按原顺序逐项提供待核对的地址，勿预先去重。")]=None) -> dict[str, object]:
         """默认原厂检查，refresh=true 仅 native 强制新检查，receipt 为旧回执。manifest 导出完整 CSV、JSON、哈希与统计，output 可传新本地目录，GTX 可 include_languages=true，reported_addresses 传逐个地址的完整清单核对遗漏、多余和重复。EDITOR_START_TIMEOUT 仅在可重试时等待 retry_after_ms 毫秒后按 next_args 显式 resume 一次。clearance 查输入控件，coverage 查所有矩形，须传 min_gap（0 仅相交），baseline 可传旧工程标识，changes_only 过滤未变化项。inventory 汇总地址与跳转，按顶层 next_offset 同步续读。auto_page=true 每类最多1000项。languages 读 GTX 共享注释。text_metrics 自动测直接文本和 GTX 共享注释，language 可选 all/direct/T1/T2，issues_only 只列负余量，baseline 传旧 project_id 对比。font、pixel_size 可省略。summary 概况，navigation 跳转，addresses 地址，input 和 outside 须给宽高，capabilities 单项能力须给画面和编号。editable 批量列 GTX/GTY 原位属性与原值，可用 screen 过滤。"""
         if auto_page:
             limit = 1000
         if refresh and (mode!="native" or resume):
             raise ValueError("refresh 仅适用于 native 新检查，不能与 resume 合用")
         if mode!="manifest" and (output or include_languages or reported_addresses is not None):
-            raise ValueError("output、include_languages 和 reported_addresses 仅用于 manifest")
+            raise ValueError("output、include_languages 和 reported_addresses 仅用于 manifest。核对地址清单请用 mode=manifest，mode=addresses 仅查询地址。")
         if mode=="manifest":
             if resume or screen or offset or baseline or object_id or min_gap is not None or language!="all" or issues_only or changes_only:
                 raise ValueError("manifest 为完整工程清单，不可限定画面、偏移或混用其他模式参数")
@@ -449,15 +466,19 @@ def register(app, profile):
 
     @expose
     async def gt_preview(project_id: str, screen: str | list[str], resume: bool=False) -> dict[str, object]:
-        """GTX、GTY。单次隔离生成一个或最多64个 B/W 画面号数组的原厂 PNG，返回目录。EDITOR_START_TIMEOUT 仅在可重试时等待 retry_after_ms 毫秒后按 next_args 显式 resume 一次。"""
+        """已有修改前后截图请先查写入回执。GTX、GTY。单次隔离生成一个或最多64个 B/W 画面号数组的原厂 PNG，返回目录。EDITOR_START_TIMEOUT 仅在可重试时等待 retry_after_ms 毫秒后按 next_args 显式 resume 一次。"""
         if store.get(project_id)["series"] not in (2000,3000):
             raise Problem("UNSUPPORTED", "原厂截图仅支持 GTX、GTY")
         return await run(project_id, "gt_design_preview", {"screens":screens(screen)}, resume)
 
     @expose
     async def gt_modify(project_id: str, changes: list[Placement | PropertyChange | PaletteChange | SharedEdit]=Field(min_length=1,max_length=160),
-                        width: int=0, height: int=0, resume: bool=False, allow_existing: bool=False, shared: bool=False, dry_run: bool=False, in_place: bool=False, allow_unrelated: bool=False, auto_route: bool=False, previews: bool=False, linked_states: bool=False) -> dict[str, object]:
-        """GTY 支持基本画面矩形；SW_03 点动位开关须显式 linked_states=true 才能同时修改 ON 与 OFF 字号或文本颜色。GTX 支持布局和属性。矩形及 GTX 普通属性 previews=true 合并双截图。写后检查 verification 和 delivery_ready，review_required=true 时不可判为通过。属性预检可传 auto_route=true 自动选择执行方式，仅 ready=true 时使用 next_args。配色先传 dry_run=true 批量核验原厂编号及属性，检查 ready、items、blockers。非连续编号禁止粘贴。简单注释文字色、字号、同规格点阵字体、水平对齐、垂直对齐和固定画面切换 Rect_12 的 ON/OFF 图形颜色、边框色可传 in_place=true 原位修改 1 至 32 项，预检也须同参数。allow_unrelated 与 allow_existing 同时为 true 时原位模式还允许目标页其他可核实编号的越界警告。共享注释需 shared=true，单独提交 group、number、field(T1/T2/Color)、old、value，影响全部引用。其他每项传 screen、id、before、after。矩形用 [x,y,宽,高] 并传实际 width、height。颜色另传 field，after 可传六位 RGB、#RRGGBB、RGB(r,g,b) 或三整数数组，before 必须保留对象表原值。用 output_project_id 核验副本。A1 SW_02 位开关支持单项 OFF图形库配色，蓝色和红色互换，ON 须为蓝色。单个 W 窗口按自身尺寸单独提交。单独传 allow_existing=true 仅容许其他画面不变的越界和重叠警告。不可混批。自动建立副本、检查和冷重开。配色失败保留 call_id、stage 和 error_code。写入中断不重放。"""
+                        width: int=0, height: int=0, resume: bool=False,
+                        allow_existing: Annotated[bool, Field(description="仅明确授权后，允许非目标画面完全不变的既有越界与触控重叠。")]=False,
+                        shared: bool=False, dry_run: bool=False, in_place: bool=False, allow_unrelated: bool=False, auto_route: bool=False,
+                        previews: Annotated[bool, Field(description="要前后截图时在预检即传 true，正式提交沿用 next_args。适用 GTX 普通属性及 GTX/GTY 布局，返回 before_preview 和 preview。")]=False,
+                        linked_states: Annotated[bool, Field(description="仅 GTY 指定位开关的联动文本属性。GTX 请省略。")]=False) -> dict[str, object]:
+        """GTY 支持基本画面矩形；SW_03 点动位开关须显式 linked_states=true 才能同时修改 ON 与 OFF 字号或文本颜色。GTX 支持布局和属性。需要截图时，矩形及 GTX 普通属性在预检和正式提交均传 previews=true，勿重复请求 gt_preview。阻断可查 check_evidence，禁止自动放行。写后检查 verification 和 delivery_ready，review_required=true 时不可判为通过。属性预检可传 auto_route=true 自动选择执行方式，仅 ready=true 时使用 next_args。配色先传 dry_run=true 批量核验原厂编号及属性，检查 ready、items、blockers。非连续编号禁止粘贴。简单注释文字色、字号、同规格点阵字体、水平对齐、垂直对齐和固定画面切换 Rect_12 的 ON/OFF 图形颜色、边框色可传 in_place=true 原位修改 1 至 32 项，预检也须同参数。allow_unrelated 与 allow_existing 同时为 true 时原位模式还允许目标页其他可核实编号的越界警告。共享注释需 shared=true，单独提交 group、number、field(T1/T2/Color)、old、value，影响全部引用。其他每项传 screen、id、before、after。矩形用 [x,y,宽,高] 并传实际 width、height。颜色另传 field，after 可传六位 RGB、#RRGGBB、RGB(r,g,b) 或三整数数组，before 必须保留对象表原值。用 output_project_id 核验副本。A1 SW_02 位开关支持单项 OFF图形库配色，蓝色和红色互换，ON 须为蓝色。单个 W 窗口按自身尺寸单独提交。单独传 allow_existing=true 仅容许其他画面不变的越界和重叠警告。不可混批。自动建立副本、检查和冷重开。配色失败保留 call_id、stage 和 error_code。写入中断不重放。"""
         series=store.get(project_id)["series"]
         if series==3000 and all(isinstance(c,PropertyChange) for c in changes):
             from gt_gty import plan
@@ -481,6 +502,8 @@ def register(app, profile):
             raise Problem("UNSUPPORTED","GTW 请使用 Standard 的 gt_project 系列工具")
         args = dict(changes=[c.model_dump(mode="json") for c in changes])
         if previews:
+            if len({c.screen for c in changes if isinstance(c, Placement)}) > 64:
+                raise ValueError("布局合并截图每批最多 64 个画面")
             if shared or any(isinstance(c,(SharedEdit,PaletteChange)) for c in changes):
                 raise ValueError("合并截图仅适用于矩形和普通属性")
             args["previews"]=True
@@ -488,13 +511,20 @@ def register(app, profile):
             if in_place or not all(isinstance(c,PropertyChange) for c in changes):
                 raise ValueError("auto_route 仅用于属性清单，勿同时传 in_place")
             in_place=choose_route(changes)
+        if all(isinstance(c, (PropertyChange, PaletteChange)) for c in changes):
+            from gt_validation import patch_rejection
+            rejected = patch_rejection(changes, in_place=in_place, dry_run=dry_run,
+                                       allow_existing=allow_existing, allow_unrelated=allow_unrelated,
+                                       previews=previews, managed_output=True)
+            if rejected:
+                return rejected
+        elif in_place:
+            raise ValueError("in_place 仅适用于 GTX 普通属性清单")
         if allow_unrelated:
             if not (allow_existing and in_place):
                 raise ValueError("allow_unrelated 需 in_place 和 allow_existing")
             args["allow_unrelated"] = True
         if in_place:
-            from gt_inplace import validate
-            validate(changes)
             args["in_place"] = True
         if dry_run and all(isinstance(c,Placement) for c in changes):
             from gt_batch import prepare
@@ -509,6 +539,7 @@ def register(app, profile):
             todo,targets=prepare(rows,changes,width,height)
             return dict(ok=True,ready=True,dry_run=True,requested=len(targets),
                         pending=sum(map(len,todo.values())),native_verified=False,
+                        preview_plan=preview_plan(changes,previews),
                         scope="静态矩形核对。写入仍须原厂检查和冷重开。",
                         next_tool="gt_modify",next_args=dict(project_id=project_id,**args,width=width,height=height))
         if dry_run:
@@ -518,6 +549,7 @@ def register(app, profile):
             info=store.get(project_id)
             result=await gt_background.execute("gt_gtx_patch",dict(**args,path=info["path"],
                 expected_sha256=info["sha256"],dry_run=True,allow_existing=allow_existing))
+            result["preview_plan"] = preview_plan(changes,previews)
             if result["ready"]:
                 result.update(next_tool="gt_modify",next_args=dict(project_id=project_id,**args,
                               allow_existing=allow_existing,dry_run=False))

@@ -1,4 +1,5 @@
 """GT Designer3 offline inspection and export editing over local MCP stdio."""
+import asyncio
 import csv
 import io
 import json
@@ -44,20 +45,31 @@ class EngineeringMCP(FastMCP):
             missing = set(schema.get("required", [])) - arguments.keys()
             if unknown or missing:
                 code = "INVALID_ARGUMENTS"
-                raise ToolError(f"{name} 未执行，含未声明参数 {sorted(unknown)}，缺少 {sorted(missing)}。{SCOPE}")
+                raise ToolError(f"{name} 未执行，含 {len(unknown)} 个未声明参数，缺少 {sorted(missing)}。{SCOPE}")
+            from gt_response import bounded_result
+            from gt_verification import WRITES, status
+            code = "TOOL_ERROR"
             try:
                 result = await super().call_tool(name, arguments)
-                from gt_response import bounded_result
-                from gt_verification import WRITES, status
-                if isinstance(result,tuple) and name in WRITES and isinstance(result[1],dict):
-                    data=result[1]
-                    if not data.get("dry_run") and "verification" not in data:
-                        data.update(status(data))
-                result = bounded_result(result, self.profile, arguments)
-            except Exception as exc:
-                from pydantic import ValidationError
-                code = "INVALID_ARGUMENTS" if isinstance(exc.__cause__, ValidationError) else "TOOL_ERROR"
+            except asyncio.CancelledError:
+                code = "CANCELLED"
                 raise
+            except ToolError as exc:
+                from pydantic import ValidationError
+                from gt_validation import argument_rejection
+                rejected = argument_rejection(tool, arguments, exc.__cause__)
+                if rejected is None:
+                    if isinstance(exc.__cause__, ValidationError) and exc.__cause__.title == tool.fn_metadata.arg_model.__name__:
+                        code = "INVALID_ARGUMENTS"
+                    raise
+                result = ([], rejected)
+            if isinstance(result,tuple) and name in WRITES and isinstance(result[1],dict):
+                data=result[1]
+                if data.get("ok") is False and arguments.get("dry_run") is True:
+                    data.setdefault("dry_run", True)
+                if not data.get("dry_run") and data.get("stage") != "input_validation" and "verification" not in data:
+                    data.update(status(data))
+            result = bounded_result(result, self.profile, arguments)
             code = diagnostics.outcome(result)
             return result
         finally:
@@ -85,8 +97,11 @@ def page(rows, offset, limit, maximum=300):
 
 
 @app.tool(annotations=read)
-def gt_status(timings: bool=False) -> dict[str, object]:
-    """timings=true 统计当前进程已完成调用，timing_summary 汇总、timings 分工具、check_timings 分检查模式。均不含本次查询。读取已安装编辑器文件版本和运行窗口。关于窗口可见时报告完整版本号。"""
+def gt_status(timings: bool=False, timing_since: str="") -> dict[str, object]:
+    """timings=true 统计当前进程已完成调用，timing_summary 汇总、timings 分工具、check_timings 分检查模式。记录 timing_summary.snapshot_id，结束时传 timings=true 和 timing_since=该标识获取 timing_delta，含起始查询、不含本次查询。仅保留最近 32 个快照。failures 含 input_rejections 和 execution_failures，cached_failures 与 failed_task_lookups 另计。读取已安装编辑器文件版本和运行窗口。"""
+    if timing_since and not timings:
+        return dict(ok=False, error_code="INVALID_INPUT", retryable=False,
+                    message="timing_since 需同时传 timings=true")
     installed = {}
     for model, exe in [('1000','GTD3'),('2000','GTD3_2000'),('3000','GTD3_3000')]:
         path = root / exe / ('' if model=='1000' else 'App') / (exe+'.exe')
@@ -98,7 +113,7 @@ def gt_status(timings: bool=False) -> dict[str, object]:
     result = subprocess.run([shell,'-NoProfile','-NonInteractive','-ExecutionPolicy','Bypass',
                              '-File', Path(__file__).with_name('live.ps1')],
                             capture_output=True, timeout=20, creationflags=subprocess.CREATE_NO_WINDOW)
-    return dict(**(diagnostics.snapshot() if timings else {}),ok=not result.returncode,version=gt_background.VERSION,profile=app.profile,response_chars=gt_profiles.response_chars(app.profile),diagnostics=diagnostics.enabled(),tools=len(app._tool_manager.list_tools()),execution='isolated',clipboard='private_station_or_blocked',in_place_environment="GOT2000 中文 1.410.0.3，读取原厂缩放，需显示与坐标工具栏",screen_auto=['audit','check','export','new_screen','patch','batch_layout','preview'],installed=installed, running=json.loads(result.stdout.decode('utf-8-sig'))
+    return dict(**(diagnostics.snapshot(since=timing_since) if timings else {}),ok=not result.returncode,version=gt_background.VERSION,profile=app.profile,response_chars=gt_profiles.response_chars(app.profile),diagnostics=diagnostics.enabled(),tools=len(app._tool_manager.list_tools()),execution='isolated',clipboard='private_station_or_blocked',in_place_environment="GOT2000 中文 1.410.0.3，读取原厂缩放，需显示与坐标工具栏",screen_auto=['audit','check','export','new_screen','patch','batch_layout','preview'],installed=installed, running=json.loads(result.stdout.decode('utf-8-sig'))
                 if not result.returncode else None, error=result.stderr.decode('utf8','replace')[:400])
 
 
@@ -481,7 +496,7 @@ import native_gt
 from native_gt import CommentEdit
 from layout_gt import Move,layout_copy
 from gt_batch import Placement
-from gt_patch_native import PropertyChange, SWITCH_FIELDS, TEXT_OPTIONS
+from gt_patch_native import PropertyChange
 from gt_palette import PaletteChange
 
 
@@ -502,6 +517,9 @@ def editor_tool(annotations):
         async def isolated(**kwargs):
             if fn.__name__ == "gt_gtx_patch":
                 from gt_context import error
+                from gt_validation import patch_rejection
+                if rejected := patch_rejection(**kwargs):
+                    return rejected
                 try:
                     return await gt_background.execute(fn.__name__,kwargs,progress=app.get_context().report_progress)
                 except Exception as exc:
@@ -687,21 +705,16 @@ def gt_gtx_patch(path: str, expected_sha256: str=Field(pattern=r"^[0-9a-fA-F]{64
                  changes: list[PropertyChange | PaletteChange]=Field(min_length=1,max_length=160),
                  output: str="",previews: bool=False,pid: int=0,allow_existing: bool=False,dry_run: bool=False,in_place: bool=False,allow_unrelated: bool=False) -> dict[str,object]:
     """GOT2000 1.410。dry_run=true 时省略 output，先检查 ready 和 items。非连续编号禁止粘贴。简单注释文字色、字号、同规格点阵字体、水平对齐、垂直对齐和固定画面切换 Rect_12 的 ON/OFF 图形颜色、边框色可传 in_place=true 原位修改 1 至 32 项，预检也须同参数。allow_unrelated 与 allow_existing 同时为 true 时原位模式还允许目标页其他可核实编号的越界警告；正式写入须新目录。按明确的 screen、id、field、before（对象表原值）、after（颜色可传六位 RGB、#RRGGBB、RGB(r,g,b) 或三整数数组）修改副本。发布后使用 output_project_id 核验副本。另支持单个 A1 SW_02 位开关，field=OFF图形库配色，before、after 为蓝色或红色，ON 必须为蓝色。默认组方式仅支持简单注释文本颜色、双状态 Rect_12 开关 OFF 图形颜色。组模式1至160项，每个编号仅一次。原位可同编号多属性，同字段不得重复。单独传 allow_existing=true 只接受其他画面前后完全一致的 GT_W00001/2 警告。后台失败检查 ok=false、call_id、stage、error_code，勿自动改用其他写入入口。按 RGB565 精度回读，保留 JPEG。新目录含 project.GTX、receipt.json、原厂前后检查及可选截图。"""
-    if not in_place and any(c.field in SWITCH_FIELDS or c.field in TEXT_OPTIONS for c in changes):
-        raise ValueError("文字或开关状态属性需 in_place=true")
-    if allow_unrelated and not (in_place and allow_existing):
-        raise ValueError("allow_unrelated 需 in_place 和 allow_existing")
-    if in_place:
-        from gt_inplace import validate
-        validate(changes)
+    from gt_validation import patch_rejection
+    rejected = patch_rejection(changes, in_place=in_place, allow_existing=allow_existing,
+                               allow_unrelated=allow_unrelated, output=output, dry_run=dry_run,
+                               previews=previews)
+    if rejected:
+        raise ValueError(rejected["message"])
     if dry_run:
         from gt_preflight import run
         return run(active_gt.resolve(path,pid),expected_sha256,changes,allow_existing,in_place=in_place,allow_unrelated=allow_unrelated,previews=previews)
-    if not output:
-        raise ValueError("正式修改须指定新输出目录")
     if any(isinstance(c, PaletteChange) for c in changes):
-        if len(changes)!=1:
-            raise ValueError("图形库配色每次限一个对象，不可混批")
         import gt_palette
         return gt_palette.apply(active_gt.resolve(path,pid),output,expected_sha256,changes[0],allow_existing)
     from gt_patch import apply

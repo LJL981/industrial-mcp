@@ -28,7 +28,7 @@ async def verify():
                 return result.structuredContent or json.loads(result.content[0].text)
             st=await call("gt_status")
             names={t.name for t in (await c.list_tools()).tools}
-            require(st.get("version")=="0.9.27", "Unexpected MCP version")
+            require(st.get("version")=="0.9.30", "Unexpected MCP version")
             require(len(names)==52 and {"gt_gtx_patch","gt_project_export","gt_xref"} <= names, "Tool mismatch")
             bad = await call("gt_gtx_patch", path=str(Path(tmp)/"missing.GTX"),
                              output=str(Path(tmp)/"unused"),expected_sha256="0"*64,
@@ -67,12 +67,16 @@ async def profiles():
                     result=await c.call_tool(name,kw)
                     require(not result.isError, str(result.content)[:300])
                     return result.structuredContent or json.loads(result.content[0].text)
-                st=await query("gt_status")
+                st=await query("gt_status",timings=True)
                 require(st["profile"]==mode and st["tools"]==count,mode)
-                require(st["version"]=="0.9.27" and st["response_chars"]>=2000,"Status mismatch")
+                require(st["version"]=="0.9.30" and st["response_chars"]>=2000,"Status mismatch")
                 params=next(t.inputSchema["properties"] for t in tools if t.name=="gt_modify")
                 require({"previews","linked_states"}<=params.keys(),"Stale tool schema")
                 schemas={t.name:t.inputSchema["properties"] for t in tools}
+                require("timing_since" in schemas["gt_status"]
+                        and "manifest" in schemas["gt_check"]["reported_addresses"]["description"]
+                        and "GTX" in schemas["gt_compare"]["linked_states"]["description"]
+                        and not params["previews"]["default"], "Client parameter guidance missing")
                 require({"refresh","include_languages","reported_addresses","output"} <= schemas["gt_check"].keys()
                         and {"changes","linked_states"} <= schemas["gt_compare"].keys(), "Verification schema missing")
                 if mode=="full":
@@ -85,7 +89,21 @@ async def profiles():
                 manifest=await query("gt_check",project_id=pid,mode="manifest",reported_addresses=["M100"])
                 require(manifest.get("complete") and manifest["address_check"]["match"] and
                         Path(manifest["manifest"]).is_file(),str(manifest))
-                status=await query("gt_status",timings=True)
+                invalid_color=await query("gt_modify",project_id=pid,dry_run=True,
+                    changes=[dict(screen="B-2",id=10000,field="文本颜色",before="白",after="RGB(256,0,0)")])
+                require(invalid_color.get("error_code")=="INVALID_COLOR" and
+                        invalid_color.get("dispatched") is False and invalid_color.get("write_attempted") is False,
+                        "Expected rejection before dispatch")
+                status=await query("gt_status",timings=True,timing_since=st["timing_summary"]["snapshot_id"])
+                if status.get("result_file"):
+                    from hashlib import sha256
+                    raw=Path(status["result_file"]).read_bytes()
+                    require(sha256(raw).hexdigest()==status["result_sha256"],"Status digest mismatch")
+                    status=json.loads(raw)
+                delta=status["timing_delta"]
+                require(delta["ok"] and delta["summary"]["input_rejections"]==1 and
+                        delta["summary"]["execution_failures"]==0 and delta["checks"]["manifest"]["calls"]==1,
+                        "Interval statistics mismatch")
                 require(status["check_timings"]["manifest"]["calls"]==1
                         and status["timing_summary"]["excludes_current_call"],"Manifest timing missing")
                 if mode!="lite":

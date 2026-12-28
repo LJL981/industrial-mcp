@@ -28,16 +28,8 @@ class Timing:
 @contextmanager
 def session(temp, screen):
     window = gt.open_private(temp,screen,report_ready=Path(temp).suffix.lower() in ('.gtx','.gty'))
-    try:
+    with gt._finish_report(lambda:gt.close_after_check(window)):
         yield window
-    except BaseException as original:
-        try:
-            gt.close_after_check(window)
-        except Exception as cleanup:
-            original.add_note(f"关闭隔离窗口时另有异常 {type(cleanup).__name__}")
-        raise
-    else:
-        gt.close_after_check(window)
 
 
 def reports(w, folder, timer, stage):

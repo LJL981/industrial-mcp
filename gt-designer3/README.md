@@ -1,14 +1,16 @@
-# 三菱 GT Designer3 MCP 0.9.27 | Mitsubishi GOT Engineering Tools
+# 三菱 GT Designer3 MCP 0.9.30 | Mitsubishi GOT Engineering Tools
 
-[操作说明](MANUAL-0.9.27.md) · [版本记录](V0.9.27-PLAN.md) · [盲测指南](BLIND-TEST.md)
+[操作说明](MANUAL-0.9.30.md) · [版本记录](V0.9.30-PLAN.md) · [盲测指南](BLIND-TEST.md)
 
-[![版本](https://img.shields.io/badge/version-0.9.27-176B87)](V0.9.27-PLAN.md) ![Windows](https://img.shields.io/badge/Windows-x64-0078D4) ![Python](https://img.shields.io/badge/Python-3.12-3776AB)
+[![版本](https://img.shields.io/badge/version-0.9.30-176B87)](V0.9.30-PLAN.md) ![Windows](https://img.shields.io/badge/Windows-x64-0078D4) ![Python](https://img.shields.io/badge/Python-3.12-3776AB)
 
 本地 stdio 服务通过磁盘工程和隔离副本读取、修改并核验三菱 GOT 工程。以 GOT2000 和 GOT3000 为主，保留 GOT1000 查询。未保存的前台内容不在磁盘快照中。
 
 The local stdio server inspects saved GOT projects and applies explicit changes to isolated copies. It returns native checks, screenshots and verifiable differences. The caller chooses the design and authorizes each change.
 
-[快速开始](#快速开始) · [完整清单与独立复核](#完整清单与独立复核) · [安装和切换](#安装和切换) · [原位属性和布局](#v0927-原位属性和布局) · [职责范围](#本版职责和迁移)
+[快速开始](#快速开始) · [完整清单与独立复核](#完整清单与独立复核) · [安装和切换](#安装和切换) · [原位属性和布局](#v0930-原位属性和布局) · [职责范围](#本版职责和迁移)
+
+[V0.9.27 稳定基线](https://github.com/LJL981/industrial-mcp/tree/gt-designer3-v0.9.27/gt-designer3) · [V0.9.30 使用说明](MANUAL-0.9.30.md) · [本机测试范围](V0.9.30-PLAN.md)
 
 ## 快速开始
 
@@ -18,7 +20,7 @@ The local stdio server inspects saved GOT projects and applies explicit changes 
 - GTY/GTX 布局和 GTX 普通属性传 `previews=true` 可合并原厂前后 PNG、对象表、检查和 differences.json。GTY SW_03 点动位开关的字号、文本颜色需明确同意 ON/OFF 联动并传 `linked_states=true`。
 - `match_status=ambiguous` 时明确目标。长响应按 next_offset 续读或从 result_file 获取本次请求明细。启动超时仅在 retryable=true 时按提示恢复，禁止重放结果未知的写入。
 
-配色前先向 gt_modify 或 gt_gtx_patch 传 dry_run=true 和显式配色清单，不传输出路径。只有 ready=true 才考虑正式提交。详见 [操作说明](MANUAL-0.9.27.md) 和 [原预检规则](V0.9.1-PLAN.md)。
+配色前先向 gt_modify 或 gt_gtx_patch 传 dry_run=true 和显式配色清单，不传输出路径。只有 ready=true 才考虑正式提交。详见 [操作说明](MANUAL-0.9.30.md) 和 [原预检规则](V0.9.1-PLAN.md)。
 
 | 新版任务 | 推荐入口 |
 |---|---|
@@ -27,7 +29,7 @@ The local stdio server inspects saved GOT projects and applies explicit changes 
 | 独立原厂复查 | gt_check 选 native，要求全新检查时传 refresh=true，核对 cache_source 和任务号 |
 | GTY 可见标签 | 使用 samples/Sample3000Visible.GTY，或在 Standard、Full 下调用 gt_project_sample 并传 visible_label=true |
 | GTX 原位清单 | gt_check 选 editable 获取原值，gt_modify 传 auto_route=true、dry_run=true |
-| GTY 基本画面布局 | gt_modify 使用原厂画布尺寸和编号，gt_preview 复核副本 |
+| GTY 基本画面布局 | gt_modify 使用原厂画布尺寸和编号，需前后图时预检即传 previews=true |
 | 自动字号和文字余量对比 | gt_check 选 text_metrics，language 默认 all，传旧工程 baseline 对比余量，issues_only 只列负余量 |
 | 最小间距、疑似遮挡和版本对比 | gt_check 或 gt_geometry_check 选 clearance / coverage，显式传 min_gap，旧版传 baseline |
 | 多画面定位、读取与截图 | gt_screen_read 和 gt_preview 的 screen 支持数组 |
@@ -36,7 +38,19 @@ The local stdio server inspects saved GOT projects and applies explicit changes 
 | 共享注释批量修改与比较 | gt_modify 显式 shared=true，gt_compare 显式 languages=true |
 | 带历史警告的配色 | 默认拒绝，allow_existing 的适用条件见操作说明 |
 
-Windows x64，CPython 3.12 x64，MCP stdio。使用原厂功能需有匹配的 GT Designer3 安装。工程只读查询与副本编辑共用同一套后台执行核心。参见 [版本计划与验证范围](V0.9.27-PLAN.md)。
+Windows x64，CPython 3.12 x64，MCP stdio。使用原厂功能需有匹配的 GT Designer3 安装。工程只读查询与副本编辑共用同一套后台执行核心。参见 [版本计划与验证范围](V0.9.30-PLAN.md)。
+
+## V0.9.30 调用要点
+
+| 要核对的内容 | 操作与判定 |
+|---|---|
+| 本轮耗时 | 开始调用 `gt_status(timings=true)`，保存 `timing_summary.snapshot_id`。结束调用同一进程的 `gt_status(timings=true,timing_since="起点标识")`，先查 `timing_delta.ok`。差值含起始调用、不含末次查询，客户端等待另记 |
+| 参数冲突 | 重复字号和越界 RGB 等返回 `stage=input_validation`、字段位置及未派发标志。检查 `input_rejections` 与 `execution_failures`，勿自动修正参数或重复提交 |
+| 预检被原厂检查阻断 | 查看 `ready`、`blockers` 和 `check_evidence`，按哈希核对原厂 CSV 及警告归属。可申请授权的提示不构成授权 |
+| 合并截图 | GTX 普通属性或 GTX、GTY 布局预检传 `previews=true`。获授权且就绪后沿用 `next_args`，从 `differences.json` 的 `preview_pairs` 核对每页两张图的路径、尺寸和哈希。旧回执可查原路径，勿为补证重放写入 |
+| 系列和模式 | `reported_addresses` 仅用于 `gt_check(mode="manifest")`。GTY 支持的联动文字用 `linked_states=true` 且截图另取。GTX 开关 ON、OFF 分别列出，不传联动参数 |
+
+长响应从 `result_file` 还原本次数据，先校验 `result_sha256`。原厂导出失败时记录 `csv_failure.table` 和 `csv_failure.step`。启动超时记录 `startup_phase` 和可用的 `startup_wait`。写入中断后保留首次回执，核对输出，不切换至前台。
 
 ## 完整清单与独立复核
 
@@ -58,7 +72,7 @@ Windows x64，CPython 3.12 x64，MCP stdio。使用原厂功能需有匹配的 G
 
 修复 CSV 长路径回读截断。gt_gtx_patch 与 gt_modify 的配色后台任务提供调用编号和阶段计时。即使 MCP 请求正常返回也要检查 ok。失败时保留 call_id、stage 和 error_code，按 hint 处理，避免更换入口重复写入。[历史适配范围](V0.8.3-PLAN.md)。
 
-使用完整离线包升级，解压到新的可写目录后执行 `.\Upgrade.ps1 -From 'D:\原安装目录'`。按生成的配置切换客户端，重连后用 gt_status 验证 0.9.27。无需给其他智能体提供客户工程或测试脚本。
+使用完整离线包升级，解压到新的可写目录后执行 `.\Upgrade.ps1 -From 'D:\原安装目录'`。按生成的配置切换客户端，重连后用 gt_status 验证 0.9.30。无需给其他智能体提供客户工程或测试脚本。
 
 ### 型号与分辨率
 
@@ -105,7 +119,7 @@ gt_check 原厂检查和 gt_project_audit 的 display 返回可读取的原厂�
 - 一键自检可用安装目录的 .\.venv\Scripts\python.exe -B -X utf8 selftest.py。检查 stdio、注册、错误处理、脱敏和离线查址。原厂编辑器版本见 installed；没有原厂编辑器时离线自检仍可能通过。
 - 并行升级时将新版解压到新的可写目录，执行 .\Upgrade.ps1 -From 'D:\GT旧版'。仅迁移已保存的模式并生成新示例，不覆盖旧安装或脚本。此前无模式配置时默认生成 Full。客户端切换到新示例后重连并核对版本。回退时切回旧条目。
 - 卸载前断开该安装的所有客户端，移除对应服务条目，执行 .\Uninstall.ps1 -WhatIf 预览，执行 .\Uninstall.ps1 回收由安装器创建的独立 .venv。保留配置、源码、缓存、诊断与工程成果。不要把个人资料或工程放入 .venv。
-- [跨智能体盲测清单](BLIND-TEST.md) 包含 V0.9.27 的 WorkBuddy 增量题与评分表。上一轮 V0.9.20 的盲测结果不计入本版。新版实测与待测范围见 [版本记录](V0.9.27-PLAN.md)。
+- [跨智能体盲测清单](BLIND-TEST.md) 包含 V0.9.30 的 WorkBuddy 增量题与评分表。上一轮 V0.9.27 的盲测结果不计入本版。新版实测与待测范围见 [版本记录](V0.9.30-PLAN.md)。
 
 ## 安装和切换
 
@@ -179,7 +193,7 @@ MCP 负责读取工程、执行明确的编辑指令、隔离原厂软件、检�
 
 ## 按明确属性写入 GTX 副本
 
-简单注释可参见 [V0.9.27 原位属性和布局](#v0927-原位属性和布局)，适合内部编号不连续的画面。以下示例采用默认组粘贴模式。
+简单注释可参见 [V0.9.30 原位属性和布局](#v0930-原位属性和布局)，适合内部编号不连续的画面。以下示例采用默认组粘贴模式。
 
 先用 `gt_project_audit` 获取保存版工程的 `source_sha256` 及原厂对象表。以下为 `gt_gtx_patch` 的参数示例，编号、原值和源文件摘要须与实际工程一致。输出使用一个不存在的无扩展名目录。
 
@@ -330,7 +344,7 @@ GOT2000 的合并检查及跨页布局在原厂检查面板就绪后继续，等
 - 编辑成功后会重开并验证，再改名为用户指定的新文件。任务失败时先检查错误原因，勿下载未复核工程。
 - 原厂编辑器有更新最近工程的行为。适配器对自己加入的临时条目做恢复，若检测到并发变化则跳过。
 
-旧版验证报告保存在本机 outputs 目录。仓库只附带两份新建的离线样例，GOT2000 的 MXF 原工程和导出数据不随仓库分发。
+旧版验证报告保存在本机 outputs 目录。仓库只附带三份通用离线样例，GOT2000 的 MXF 原工程和导出数据不随仓库分发。
 
 ### 开发者复测
 
@@ -396,7 +410,7 @@ codex mcp add gt_designer3 -- "$PWD\.venv\Scripts\python.exe" -X utf8 "$PWD\serv
 
 注册路径为绝对路径。移动目录或更换 Python 后需重建环境并更新注册。移除注册使用 codex mcp remove gt_designer3。
 
-### V0.9.27 原位属性和布局
+### V0.9.30 原位属性和布局
 
 先调用 `gt_status` 核对版本，使用 `gt_project_info(path)` 获取已保存工程的 `project_id`。写入只针对隔离副本，交付前须核实验证状态。操作参数由调用方提供，不推断风格和业务意图。
 
@@ -439,7 +453,7 @@ codex mcp add gt_designer3 -- "$PWD\.venv\Scripts\python.exe" -X utf8 "$PWD\serv
 {"project_id":"<project_id>","width":1920,"height":1080,"dry_run":true,"changes":[{"screen":"B-2","id":10000,"before":[82,82,129,65],"after":[112,92,144,72]}]}
 ```
 
-布局预检只验证静态清单。写入时核对原厂逻辑分辨率，冷重开并检查导出字段。用输出 `output_project_id` 调用 `gt_preview`，传 `screen="B-2"`。请单独复核触摸区域、联锁和设备动作。
+布局预检只验证静态清单。写入时核对原厂逻辑分辨率，冷重开并检查导出字段。若未合并截图，用输出 `output_project_id` 调用 `gt_preview`，传 `screen="B-2"`。请单独复核触摸区域、联锁和设备动作。
 
 ### 默认组粘贴模式的配色预检
 

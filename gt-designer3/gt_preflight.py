@@ -1,12 +1,55 @@
 """Native, copy-only inspection of a GT Designer3 patch plan."""
 from collections import Counter, defaultdict
 from pathlib import Path
-from tempfile import TemporaryDirectory
+from tempfile import TemporaryDirectory, gettempdir
 
 from gt_checks import warning_gate, require
 from gt_patch_native import prepare, parse, slots, rgb, u32, record_slots
 from gt_palette import PaletteChange, preflight, scan
 from gt_project_data import grouped
+
+
+def _stage_blocked_check(report, audit):
+    """Hand off only the native CSV, never an arbitrary worker path or project."""
+    from gt_fast import write
+    from native_gt import digest
+    try:
+        if (report.parent != audit or audit.is_symlink() or audit.is_junction()
+                or report.is_symlink() or not report.is_file() or report.stat().st_size > 48*1024**2):
+            return None
+        raw = report.read_bytes()
+        write(Path(gettempdir()) / "preflight_check.csv", raw)
+        return digest(raw)
+    except OSError:
+        # Losing optional evidence cannot turn a blocked plan into a write or retry.
+        return None
+
+
+def check_summary(report, counts, targets):
+    """Reconcile every native complaint with panel counts, retaining duplicates."""
+    from gtd_export import load_export
+    table = load_export(report)
+    require(len(table) > 5 and table[1] == ["对象画面:全部画面"]
+            and table[3] == ["信息号","种类","画面","内容","对象ID"]
+            and [v.strip() for v in table[-1] if v.strip()] in (["数据检查结束。"], ["数据检查结束"]),
+            "原厂检查表不完整")
+    issues = table[4:-1]
+    require(all(len(r) == 5 and r[1] in ("警告","错误") for r in issues), "检查表列不匹配")
+    levels = Counter(r[1] for r in issues)
+    require(counts["errors"] == levels["错误"] and counts["warnings"] == levels["警告"],
+            "检查明细与原厂计数不一致")
+    target = Counter(r[1] for r in issues if r[2] in targets)
+    # Keep the inline response bounded even if the editor lists many different codes.
+    codes = Counter(r[0] if r[0] in ("GT_W00001","GT_W00002") else "other" for r in issues)
+    try:
+        warning_gate(report, counts, targets, True)
+    except ValueError:
+        eligible = False
+    else:
+        eligible = True
+    return dict(errors=levels["错误"], warnings=levels["警告"], by_code=dict(codes),
+                target_warnings=target["警告"], target_errors=target["错误"],
+                allow_existing_eligible=eligible)
 
 
 def diagnose(page, data, count, candidates):
@@ -117,10 +160,12 @@ def run(source,expected,changes,allow_existing,*,in_place=False,allow_unrelated=
                 retained = 0
                 blockers = []
                 authorization = None
+                handoff = {}
                 try:
                     warning_gate(report,counts,{c.screen for c in changes},allow_existing,rows=rows,changes=changes if allow_unrelated else ())
                 except ValueError as exc:
                     blockers.append(dict(code="CHECK_BLOCKED",reason=str(exc)))
+                    handoff["_blocked_check_sha256"] = _stage_blocked_check(report, dest/"audit")
                     # Inform the caller only after applying the exact existing-warning rule.
                     # Do not convert a refusal to a ready plan or issue authorization.
                     if not allow_existing and not counts["errors"] and counts["warnings"]:
@@ -160,4 +205,5 @@ def run(source,expected,changes,allow_existing,*,in_place=False,allow_unrelated=
     return dict(ok=True,dry_run=True,source_sha256=sha,ready=ready,items=results,
                 blockers=blockers,authorization_required=authorization,checks=counts,requested=len(results),eligible_count=sum(x["eligible"] for x in results),
                 methods=dict(Counter(x.get("method","group") for x in results if x["eligible"])),
+                **handoff,
                 scope="eligible 仅指单项记录，未测试属性窗口。整批须检查 ready，正式写入仍须冷重开。未剪切、保存或发布工程。")

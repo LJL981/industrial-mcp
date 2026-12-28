@@ -1,4 +1,5 @@
 """Chinese GT Designer3 coordinate toolbar adapter. Only target a verified copy."""
+from contextlib import contextmanager
 from pathlib import Path
 import time
 import ctypes
@@ -293,16 +294,30 @@ def open_private(path,screen,*,report_ready=False):
     if active_gt.owners(path):raise RuntimeError('已在使用测试文件')
     before={item['pid'] for item in active_gt.windows(path.parent)}
     proc=subprocess.Popen([launcher,path],cwd=launcher.parent,stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+    wait = "file_owner"
     def find():
+        nonlocal wait
         pids=[proc.pid] if series!=2000 else [p for p in active_gt.owners(path) if p not in before]
+        wait = "file_owner"
         for pid in pids:
+            wait = "main_window"
             try:
                 h=main_window(pid)
-                if (active_gt.title_matches(gui.GetWindowText(h),path) and gui.IsWindowEnabled(h)
-                        and re.match(r'^[BW]-\d+:',active_gt.current_page(h))):
+                wait = "project_title"
+                if not active_gt.title_matches(gui.GetWindowText(h),path):
+                    continue
+                wait = "window_enabled"
+                if not gui.IsWindowEnabled(h):
+                    continue
+                wait = "active_page"
+                if re.match(r'^[BW]-\d+:',active_gt.current_page(h)):
                     return pid
             except RuntimeError:pass
-    pid=pause_until(find,30,start_phase="window")
+    try:
+        pid=pause_until(find,30,start_phase="window")
+    except EditorStartTimeout as exc:
+        # Only expose the last unmet condition. Never forward a window title or restart the job.
+        raise EditorStartTimeout("window", wait) from exc
     if report_ready and series==2000:
         # The initial MDI title may precede the docking panes. Wait for the
         # current editor's empty check panel, required by the report workflow.
@@ -582,45 +597,157 @@ def check_panel(hwnd):
     return controls
 
 
-def save_export(pid,dest):
+@contextmanager
+def _csv_step(kind,stage):
+    """Retain the table and step across worker boundaries without copying dialog contents."""
+    try:
+        yield
+    except (OSError,gui.error) as exc:
+        code=getattr(exc,'winerror',None) or getattr(exc,'errno',None)
+        raise RuntimeError(f'[csv:{kind}:{stage}] Win32 {code}') from exc
+    except (RuntimeError,ValueError) as exc:
+        raise RuntimeError(f'[csv:{kind}:{stage}] {exc}') from exc
+
+
+@contextmanager
+def _finish_report(cleanup):
+    """A pending modal dialog can also block cleanup. Retain the first diagnosis."""
+    try:
+        yield
+    except BaseException as original:
+        try:
+            cleanup()
+        except Exception as secondary:
+            original.add_note(f'清理报告窗口时另有异常 {type(secondary).__name__}')
+        raise
+    else:
+        cleanup()
+
+
+def _popup_windows(pid):
+    windows=[]
+    def scan(hwnd,_):
+        try:
+            if (win32process.GetWindowThreadProcessId(hwnd)[1]==pid
+                    and gui.GetClassName(hwnd)=='#32768' and shown(hwnd)):
+                windows.append(hwnd)
+        except gui.error as exc:
+            if exc.winerror!=1400:raise  # a transient popup was destroyed
+        return True
+    gui.EnumWindows(scan,None)
+    return windows
+
+
+def _option_command(w,btn,kind,command):
+    """A popup HWND may precede its items and dispatch loop. Poll only, send once."""
+    if _popup_windows(w.pid) or dialog(w.pid,'另存为'):
+        raise RuntimeError('已有菜单或另存为窗口，停止发送命令')
+    pause_until(lambda:gui.IsWindowEnabled(btn),3,interval=.035)
+    w.post(btn,wc.BM_CLICK,0,0)
+    previous=None
+    reason='未显示菜单'
+    def ready():
+        nonlocal previous,reason
+        last,previous=previous,None
+        windows=_popup_windows(w.pid)
+        if len(windows)!=1:
+            reason=f'可见菜单数 {len(windows)}'
+            return
+        menu=windows[0]
+        ok,hm=gui.SendMessageTimeout(menu,0x1e1,0,0,wc.SMTO_ABORTIFHUNG,500)  # MN_GETHMENU
+        if not ok or not hm:
+            reason='菜单句柄未就绪'
+            return
+        count=gui.GetMenuItemCount(hm)
+        if count<=0:
+            reason='菜单项尚未加载'
+            return
+        if kind=='check':
+            if count!=2 or [gui.GetMenuItemID(hm,i) for i in range(2)]!=[24748,24749]:
+                reason='检查选项菜单不匹配'
+                return
+        elif gui.GetMenuItemID(hm,count-1)!=40105:
+            reason='数据浏览器导出菜单不匹配'
+            return
+        if command=='x' and gui.GetMenuState(hm,count-1,wc.MF_BYPOSITION)&(wc.MF_DISABLED|wc.MF_GRAYED):
+            reason='导出菜单项不可用'
+            return
+        previous=(menu,hm,count)
+        reason='菜单仍在初始化'
+        if previous==last:return menu
+    try:
+        menu=pause_until(ready,4 if kind=='check' else 10,interval=.035)
+    except RuntimeError as exc:
+        raise RuntimeError(f'选项菜单未就绪，{reason}') from exc
+    w.post(menu,wc.WM_CHAR,ord(command),1)
+
+
+def _csv_controls(h):
+    return child(h,'ComboBox',1136),child(h,'Edit',1148),child(h,'Button',1)
+
+
+def _csv_dialog(pid):
+    reason='未打开 CSV 另存为窗口'
+    def ready():
+        nonlocal reason
+        h=dialog(pid,'另存为')
+        if not h or not gui.IsWindowEnabled(h):
+            reason='未打开可用的 CSV 另存为窗口'
+            return
+        try:
+            combo,edit,ok=_csv_controls(h)
+        except RuntimeError:
+            reason='另存为控件尚未唯一就绪'
+            return
+        file_type=readtext(combo)
+        if '.csv' not in file_type.lower():
+            reason='另存为文件类型未识别为 CSV'
+            return
+        caption=readtext(ok)
+        if not gui.IsWindowEnabled(edit) or '保存' not in caption:
+            reason='文件名或保存按钮未就绪'
+            return
+        return h,combo,edit,ok,file_type,caption
+    try:
+        return pause_until(ready,10,interval=.035)
+    except RuntimeError as exc:
+        raise RuntimeError(f'{reason}，可见菜单数 {len(_popup_windows(pid))}') from exc
+
+
+def save_export(pid,dest,*,kind='objects',batch=False):
     dest=Path(dest).resolve()
     if dest.suffix.lower()!='.csv' or dest.exists():raise ValueError('需要新的 CSV')
-    try:
-        h=pause_until(lambda:dialog(pid,'另存为'),10,interval=.035)
-    except RuntimeError as exc:
-        state=[]
-        def scan(hwnd,_):
-            if win32process.GetWindowThreadProcessId(hwnd)[1]==pid and shown(hwnd):
-                if gui.GetClassName(hwnd)=='#32770':
-                    state.append([gui.GetWindowText(hwnd),[readtext(i)[:100] for i in children(hwnd,'Static')][:4]])
-                else:
-                    state.append(gui.GetClassName(hwnd))
-            return True
-        gui.EnumWindows(scan,None)
-        raise RuntimeError(f'未打开 CSV 另存为窗口 {state[:6]}') from exc
-    if '.csv' not in readtext(child(h,'ComboBox',1136)).lower():raise ValueError('未识别为 CSV')
-    edit=child(h,'Edit',1148)
-    if readtext(edit):raise ValueError('目标路径非空')
-    set_edit(edit,str(dest))
-    ok=child(h,'Button',1)
-    if '保存' not in readtext(ok):raise ValueError('窗口不符')
-    gui.PostMessage(ok,wc.BM_CLICK,0,0)
-    pause_until(lambda:not gui.IsWindow(h) and dest.exists() and dest.stat().st_size>0,20,interval=.035)
+    require_private()
+    with _csv_step(kind,'save_dialog'):
+        h,combo,edit,ok,file_type,caption=_csv_dialog(pid)
+    with _csv_step(kind,'save_path'):
+        if readtext(edit):raise ValueError('目标路径非空')
+        set_edit(edit,str(dest))
+    with _csv_step(kind,'save_confirm'):
+        pause_until(lambda:gui.IsWindowEnabled(ok),3,interval=.035)
+        # The dialog can rebuild controls or restore its previous file name
+        # while enabling Save. Recheck the exact destination immediately before the click.
+        capacity=max(128,len(str(dest).encode('utf-16-le'))//2+2)
+        if (dialog(pid,'另存为')!=h or not gui.IsWindowEnabled(h)
+                or _csv_controls(h)!=(combo,edit,ok)
+                or any(win32process.GetWindowThreadProcessId(ctrl)[1]!=pid for ctrl in (combo,edit,ok))
+                or not gui.IsWindowEnabled(edit) or not gui.IsWindowEnabled(ok)
+                or readtext(combo)!=file_type or readtext(ok)!=caption
+                or readtext(edit,capacity)!=str(dest) or dest.exists()):
+            raise RuntimeError('另存为目标已变化，停止导出')
+        gui.PostMessage(ok,wc.BM_CLICK,0,0)
+    with _csv_step(kind,'file_ready'):
+        pause_until(lambda:not gui.IsWindow(h) and dest.exists() and dest.stat().st_size>0,20,interval=.035)
+        if not batch:time.sleep(.35 if kind=='check' else .4)
+        _wait_export_closed(dest)
 
 
 def check_options(w,cp,command):
-    btn=gui.GetDlgItem(gui.GetParent(cp[24744]),24745)
-    if '选项' not in readtext(btn):raise RuntimeError('检查选项按钮不匹配')
-    w.post(btn,wc.BM_CLICK,0,0)
-    def popup():
-        menu=gui.FindWindow('#32768',None)
-        if menu and win32process.GetWindowThreadProcessId(menu)[1]==w.pid:
-            return menu
-    menu=pause_until(popup,interval=.035)
-    hm=gui.SendMessage(menu,0x1e1,0,0)
-    if [gui.GetMenuItemID(hm,i) for i in range(gui.GetMenuItemCount(hm))]!=[24748,24749]:
-        raise RuntimeError('检查选项菜单不匹配')
-    w.post(menu,wc.WM_CHAR,ord(command),1)
+    require_private()
+    with _csv_step('check','settings' if command=='s' else 'menu'):
+        btn=gui.GetDlgItem(gui.GetParent(cp[24744]),24745)
+        if '选项' not in readtext(btn):raise RuntimeError('检查选项按钮不匹配')
+        _option_command(w,btn,'check',command)
 
 
 def all_screens(w,cp,*,batch=False):
@@ -725,7 +852,8 @@ def _check_open(w,folder,*,batch=False):
     elif not cp or readtext(cp[24746])!='-':
         raise RuntimeError('数据检查面板缺失或已有历史结果')
     check_options(w,cp,'s')
-    status=all_screens(w,cp,batch=batch)
+    with _csv_step('check','settings'):
+        status=all_screens(w,cp,batch=batch)
     for attempt in range(4):
         if batch and not attempt:
             # Require the final counters to stabilize, then still check the
@@ -742,9 +870,7 @@ def _check_open(w,folder,*,batch=False):
             time.sleep(1+attempt)
         report=Path(folder)/f'result{attempt}.csv'
         check_options(w,cp,'x')
-        save_export(w.pid,report)
-        if batch:_wait_export_closed(report)
-        else:time.sleep(.35)
+        save_export(w.pid,report,kind='check',batch=batch)
         rows=load_export(report)
         totals=re.findall(r'\d+',readtext(cp[24746]))
         if (len(totals)!=2 or len(rows)<5 or rows[1]!=['对象画面:全部画面']
@@ -767,7 +893,7 @@ def data_check(path,screen,output=''):
         with preserve(temp):
             temp.write_bytes(data)
             w=open_private(temp,screen)
-            try:
+            with _finish_report(lambda:close_after_check(w)):
                 if w.series==1000:
                     from gt_display import read_display
                     display=read_display(w)
@@ -780,8 +906,6 @@ def data_check(path,screen,output=''):
                                 [summary['scope'],summary['checked_items'],summary['message'],'未知','未知']])
                     return dict(summary,display=display,startup_screen=w.screen,sha256=digest(data),output=output)
                 report,errors,warnings,columns,details=_check_open(w,folder)
-            finally:
-                close_after_check(w)
         if p.read_bytes()!=data:raise RuntimeError('检查期间源文件发生变化')
         if output:
             with Path(output).open('xb') as file:file.write(report.read_bytes())
@@ -803,19 +927,12 @@ def browser_controls(w):
     return controls
 
 
-def request_export(w,cp):
-    btn=cp[1005]
-    if w.series!=3000 and '选项' not in readtext(btn):raise RuntimeError('数据浏览器不匹配')
-    w.post(btn,wc.BM_CLICK,0,0)
-    def popup():
-        menu=gui.FindWindow('#32768',None)
-        if menu and win32process.GetWindowThreadProcessId(menu)[1]==w.pid:
-            return menu
-    menu=pause_until(popup,10,interval=.035)
-    hm=gui.SendMessage(menu,0x1e1,0,0)
-    if gui.GetMenuItemID(hm,gui.GetMenuItemCount(hm)-1)!=40105:
-        raise RuntimeError('未找到数据浏览器导出菜单')
-    w.post(menu,wc.WM_CHAR,ord('x'),1)
+def request_export(w,cp,kind='objects'):
+    require_private()
+    with _csv_step(kind,'menu'):
+        btn=cp[1005]
+        if w.series!=3000 and '选项' not in readtext(btn):raise RuntimeError('数据浏览器不匹配')
+        _option_command(w,btn,kind,'x')
 
 
 def profile(w,cp,name,*,batch=False):
@@ -840,7 +957,9 @@ def profile(w,cp,name,*,batch=False):
 def _export_open(w,report,mode,series,*,batch=False):
     from gtd_export import load_export,records
     prev=''
-    try:
+    def restore_profile():
+        if prev and gui.IsWindowEnabled(w.h):profile(w,cp,prev,batch=batch)
+    with _finish_report(restore_profile):
         cp=browser_controls(w)
         if not cp or not shown(cp[1004]):
             w.post(w.h,wc.WM_COMMAND,28955,0)
@@ -872,10 +991,8 @@ def _export_open(w,report,mode,series,*,batch=False):
             w.post(cp[1004],wc.BM_CLICK,0,0)
             pause_until(lambda:readtext(cp[1008]).strip().isdecimal(),40)
             time.sleep(1)
-        request_export(w,cp)
-        save_export(w.pid,report)
-        if batch:_wait_export_closed(report)
-        else:time.sleep(.4)
+        request_export(w,cp,mode)
+        save_export(w.pid,report,kind=mode,batch=batch)
         rows=load_export(report)
         if mode=='screens':
             if not {'画面','标题','种类'}.issubset(rows[4]):raise ValueError('画面列缺失')
@@ -886,8 +1003,6 @@ def _export_open(w,report,mode,series,*,batch=False):
             if len(rows[4])!={2000:106,3000:109}[series]:raise ValueError('请设置全部显示字段')
         if len(items)!=int(readtext(cp[1008])) or len(items)>=10000 or '全部画面' not in str(rows[2]):
             raise ValueError('结果可能截断或字段不全，请检查显示上限和全选字段设置')
-    finally:
-        if prev and gui.IsWindowEnabled(w.h):profile(w,cp,prev,batch=batch)
     return rows,items
 
 
@@ -906,12 +1021,10 @@ def export_objects(path,screen,output,mode='objects'):
         with preserve(temp):
             temp.write_bytes(data)
             w=open_private(temp,screen)
-            try:
+            with _finish_report(lambda:close_after_check(w)):
                 from gt_display import read_display
                 display = read_display(w)
                 rows,items=_export_open(w,report,mode,series)
-            finally:
-                close_after_check(w)
         if p.read_bytes()!=data:raise RuntimeError('导出时源工程发生变化')
         with dest.open('xb') as f:f.write(report.read_bytes())
         return dict(output=str(dest),startup_screen=w.screen,source_sha256=digest(data),mode=mode,display=display,

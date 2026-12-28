@@ -22,7 +22,7 @@ import win32job as job
 import win32process as proc
 import win32service as ws
 
-VERSION = '0.9.27'
+VERSION = '0.9.30'
 HERE = Path(__file__).resolve()
 TIMEOUT = 180
 JOB_LOCK = r'Local\GTDesigner3_MCP_061'
@@ -42,8 +42,11 @@ class EditorStartTimeout(TimeoutError):
     """Only the two startup waits may signal this error, never editing or saving."""
     phases = {"window": "工程窗口", "report_panel": "检查面板"}
 
-    def __init__(self, phase):
+    waits = frozenset(("file_owner", "main_window", "project_title", "window_enabled", "active_page"))
+
+    def __init__(self, phase, wait=None):
         self.editor_start_phase = phase
+        self.startup_wait = wait if phase == "window" and wait in self.waits else None
         super().__init__(f"隔离编辑器启动超时，未等到{self.phases[phase]}就绪")
 
 
@@ -238,6 +241,56 @@ def _publish(data, temporary, final):
     temporary.rename(final)
 
 
+def _publish_blocked_check(folder, result, params, call_id):
+    """Publish a host-owned report only after the isolated job has exited."""
+    import csv
+    import re
+    from gt_context import Store, digest
+    from gt_preflight import check_summary
+    from pydantic_core import to_jsonable_python
+
+    expected = result.pop("_blocked_check_sha256", None)
+    if (result.get("ready") is not False or result.get("dry_run") is not True
+            or not any(b.get("code") == "CHECK_BLOCKED" for b in result.get("blockers", []))):
+        return
+    source = result["source_sha256"]
+    if source != params["expected_sha256"].lower() or digest(Path(params["path"])) != source:
+        raise RuntimeError("预检期间源工程版本已变化，未发布检查表")
+    result["check_evidence"] = dict(available=False, reason="原厂检查表不完整或未能保存，保持阻断")
+    if not expected or not re.fullmatch("[0-9a-f]{32}", call_id):
+        return
+    try:
+        handoff = folder/"preflight_check.csv"
+        if (handoff.is_symlink() or not handoff.is_file()
+                or not 0 < handoff.stat().st_size <= 48*1024**2):
+            return
+        root = Store().root/"preflight"
+        if any(p.is_symlink() or p.is_junction() for p in (root.parent.parent,root.parent,root)):
+            return
+        root.mkdir(parents=True, exist_ok=True)
+        final = root/call_id
+        if final.exists() or final.is_symlink() or final.is_junction():
+            return
+        targets = {c["screen"] for c in to_jsonable_python(params["changes"])}
+        with _workspace(dir=root, prefix=".GTcheck_") as stage:
+            bundle = stage/"report"
+            bundle.mkdir()
+            report = bundle/"check.csv"
+            report.write_bytes(handoff.read_bytes())
+            if digest(report) != expected:
+                return
+            summary = check_summary(report, result["checks"], targets)
+            summary.update(source_sha256=source, sha256=expected)
+            manifest = dict(summary, call_id=call_id, csv=report.name, targets=sorted(targets))
+            (bundle/"summary.json").write_text(json.dumps(manifest, ensure_ascii=False), encoding="utf8")
+            _publish({}, bundle, final)
+        result["check_evidence"] = dict(summary, available=True, csv=str(final/"check.csv"),
+                                         summary_file=str(final/"summary.json"))
+    except (OSError, ValueError, IndexError, csv.Error):
+        # Keep the original CHECK_BLOCKED verdict even when report storage is unavailable.
+        return
+
+
 def register_output(result, final):
     """Return a verified reference for either a standalone project or a directory bundle."""
     from gt_context import Store
@@ -390,7 +443,7 @@ async def _execute(tool, params, timeout, progress, cancelled, trace):
             response = json.loads((folder/'out.json').read_text('utf8'))
             if 'error' in response:
                 if response.get('editor_start_phase') in EditorStartTimeout.phases:
-                    raise EditorStartTimeout(response['editor_start_phase'])
+                    raise EditorStartTimeout(response['editor_start_phase'], response.get('startup_wait'))
                 if response.get('timeout'):
                     raise TimeoutError(response['error'])
                 raise RuntimeError(response['error'])
@@ -429,6 +482,8 @@ async def _execute(tool, params, timeout, progress, cancelled, trace):
         await anyio.lowlevel.checkpoint()
         if cancelled and cancelled():
             raise InterruptedError('已取消隔离任务，未发布输出')
+        if tool == "gt_gtx_patch" and params.get("dry_run"):
+            _publish_blocked_check(folder, result, params, trace["call_id"])
         if final:
             expected = result.get('source_sha256') or result.get('sha256')
             if expected and digest(Path(params['path']).read_bytes()) != expected:
@@ -443,7 +498,7 @@ async def _execute(tool, params, timeout, progress, cancelled, trace):
                 result.update(status(result),source_unchanged=True)
                 if temporary.is_dir() and result.get("project"):
                     from gt_verification import evidence
-                    evidence(temporary,result,params.get("changes",[]))
+                    evidence(temporary,result,params.get("changes",[]), previews=params.get("previews",False))
             _publish(result,temporary,final)
             if tool in WRITES:
                 register_output(result, final)
@@ -495,4 +550,7 @@ if __name__=='__main__':
         phase = getattr(exc, "editor_start_phase", None)
         if failure["timeout"] and phase in EditorStartTimeout.phases:
             failure["editor_start_phase"] = phase
+            wait = getattr(exc, "startup_wait", None)
+            if wait in EditorStartTimeout.waits:
+                failure["startup_wait"] = wait
         (folder/'out.json').write_text(json.dumps(failure,ensure_ascii=False),encoding='utf8')

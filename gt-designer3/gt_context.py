@@ -52,6 +52,12 @@ class Problem(ValueError):
 
 def error(exc):
     data = _error(exc)
+    # Only accept the worker's fixed table/stage identifiers, never arbitrary UI text.
+    csv_failure = re.match(r"^(?:RuntimeError: )?\[csv:(objects|screens|check):"
+                           r"(menu|settings|save_dialog|save_path|save_confirm|file_ready)\]", str(exc))
+    if isinstance(exc, RuntimeError) and csv_failure:
+        data["csv_failure"] = dict(table=csv_failure[1], step=csv_failure[2])
+        data["hint"] = "保留本次回执，检查隔离界面的 CSV 导出步骤，勿反复刷新或切换前台"
     trace = getattr(exc, "patch_trace", None)
     if trace:
         data.update(trace)
@@ -67,9 +73,12 @@ def _error(exc):
     if isinstance(exc, gt_background.EditorStartTimeout):
         # A write can fail during cold reopen, after an earlier save. The task
         # layer opts in to a bounded restart only for known read-only jobs.
-        return dict(ok=False, error_code="EDITOR_START_TIMEOUT", retryable=False,
+        info = dict(ok=False, error_code="EDITOR_START_TIMEOUT", retryable=False,
                     startup_phase=exc.editor_start_phase, message=str(exc),
                     hint="检查隔离编辑器启动状态，勿切换前台或重复写入")
+        if exc.startup_wait:
+            info["startup_wait"] = exc.startup_wait
+        return info
     if isinstance(exc, gt_background.BackgroundBusy):
         return dict(ok=False, error_code="BUSY", retryable=True, message=str(exc),
                     dispatched=False, hint="等待当前后台任务完成")
@@ -368,6 +377,9 @@ class Store:
                     if params.get("previews"):
                         for part in ("before_preview","preview"):
                             state[part]=[str(p) for p in sorted((dest/part).glob("*.png"))]
+                        if result.get("preview_count"):
+                            state["preview_evidence"] = dict(pairs=result["preview_count"],
+                                file=str(dest/"differences.json"), key="preview_pairs", visual_verified=False)
                     if not single_file:
                         state["differences"]=str(dest/"differences.json")
                         state["export_differences"]=result.get("export_differences")

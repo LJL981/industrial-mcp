@@ -107,7 +107,33 @@ def reconcile(proof, delta, original, final, home, display):
                                     method="同源跨环境导出对照、同环境冷重开及原厂窗口 PNG 尺寸")
 
 
-def evidence(folder,result,requested):
+def preview_pairs(folder, requested):
+    """Bind each requested page to two validated PNGs without claiming visual correctness."""
+    from io import BytesIO
+    from PIL import Image
+    from native_gt import digest
+
+    pages = list(dict.fromkeys(c["screen"] for c in requested))
+    require(pages and all(re.fullmatch(r"[BW]-[1-9][0-9]{0,4}", p) for p in pages),
+            "合并截图画面清单无效")
+    pairs = []
+    for page in pages:
+        entry = {"screen": page}
+        for key, part in (("before", "before_preview"), ("after", "preview")):
+            path = folder / part / (page + ".png")
+            require(path.is_file() and not path.is_symlink() and not path.parent.is_junction()
+                    and not path.parent.is_symlink(), f"{page} 缺少有效的原厂前后截图")
+            raw = path.read_bytes()
+            with Image.open(BytesIO(raw)) as image:
+                require(image.format == "PNG" and entry.setdefault("size", image.size) == image.size,
+                        f"{page} 原厂截图格式或前后尺寸不一致")
+                image.verify()
+            entry[key] = dict(file=path.relative_to(folder).as_posix(), sha256=digest(raw))
+        pairs.append(entry)
+    return pairs
+
+
+def evidence(folder,result,requested, *, previews=False):
     """Audit the exact two exported tables, retaining unnumbered and nested fields."""
     from gtd_export import records
     from gt_identity import fields
@@ -125,9 +151,14 @@ def evidence(folder,result,requested):
             if src.get(key)!=dst.get(key):
                 rows.append(dict(ordinal=i,screen=a["screen"],id=a["id"],kind=a["kind"],
                                  field=key,before=src.get(key),after=dst.get(key)))
+    plan = to_jsonable_python(requested)
+    extra = {}
+    if previews:
+        extra["preview_pairs"] = preview_pairs(folder, plan)
+        result["preview_count"] = len(extra["preview_pairs"])
     result.update(planned_changes=len(requested),export_differences=len(rows))
     with (folder/"differences.json").open("x",encoding="utf8") as file:
-        json.dump(dict(**status(result),requested=to_jsonable_python(requested),
+        json.dump(dict(**status(result),requested=plan,**extra,
                        source_sha256=result["source_sha256"],sha256=result["sha256"],
                        baseline=left.relative_to(folder).as_posix(),changes=rows,verified=result["verified"]),
                   file,ensure_ascii=False,indent=2)
