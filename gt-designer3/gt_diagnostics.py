@@ -132,3 +132,14 @@ def record(profile, registered, code, start, response=None, arguments=None):
             f.write(json.dumps(event)+"\n")
     except (OSError, KeyError, TypeError):
         pass
+
+
+def export_snapshot(since=""):
+    from gt_response import _json, _persist
+    result=snapshot(since)
+    try:
+        saved=_persist(_json(result))
+        result.update(timing_file=saved["result_file"],timing_sha256=saved["result_sha256"])
+    except OSError:
+        result["timing_error"]="TIMING_FILE_UNAVAILABLE"
+    return result

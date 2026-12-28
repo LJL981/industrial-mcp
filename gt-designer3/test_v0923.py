@@ -177,8 +177,13 @@ class Plan(TestCase):
         for key, value in (("字体大小","16"),("文本颜色","#FFFFFF"),("文本(中)","OTHER")):
             wrong = deepcopy(new)
             wrong[0]["fields"]["子记录"][0][key] = value
-            with self.subTest(field=key), self.assertRaises(ValueError):
-                verify_plan(old,wrong,edits,series=3000,linked_states=True)
+            if key=="文本(中)":
+                with self.assertRaises(ValueError):
+                    verify_plan(old,wrong,edits,series=3000,linked_states=True)
+            else:
+                result=verify_plan(old,wrong,edits,series=3000,linked_states=True)
+                self.assertFalse(result["plan_matched"])
+                self.assertEqual(result["mismatches"][0]["state"],"ON")
         new[0]["fields"]["监视软元件"] = "M3"
         with self.assertRaises(ValueError):
             verify_plan(old,new,edits,series=3000,linked_states=True)

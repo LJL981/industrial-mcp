@@ -33,10 +33,15 @@ def validate(changes):
 def target(rows, c):
     matches = [r for r in rows if r["screen"] == c.screen and r["id"] == str(c.id)]
     kind = "画面切换开关" if c.field in SWITCH_FIELDS else "注释显示(简单)"
+    from gt_patch_native import momentary
+    if len(matches)==1 and c.field in SWITCH_FIELDS and momentary(matches[0]):
+        kind="开关"
     require(len(matches)==1 and matches[0]["kind"]==kind, "无法定位唯一目标")
     fields = matches[0]["fields"]
     box = rect(fields)
     require(sum(rect(r["fields"]) == box for r in rows)==1, "注释矩形不唯一")
+    if kind=="开关":
+        return box,None,("开关",fields["按键输入对象用户ID"])
     if kind=="画面切换开关":
         return box,None,fields["画面编号"]
     require(all(fields.get(k,"").isdecimal() for k in ("组号","注释号")), "仅适配固定组号与注释号")
@@ -190,7 +195,7 @@ def _dialog_plan(rows, changes):
             for k in sorted(dialogs, key=order.__getitem__)]
 
 
-def _select_object(w,view,index,box,zoom,previous,readers,metrics):
+def _select_object(w,view,index,box,zoom,previous,readers,metrics,*,slow=False):
     from gt_patch import esc
     controls = gt.fields(w.h)
     owner = win32process.GetWindowThreadProcessId(view)
@@ -222,7 +227,8 @@ def _select_object(w,view,index,box,zoom,previous,readers,metrics):
         observed=tuple(map(gt.readtext,controls))
     if observed!=expected:
         metrics["selection_scans"]+=1
-        w.pick(box,zoom,readers=readers)
+        if slow:w.pick(box,zoom,readers=readers,slow=True)
+        else:w.pick(box,zoom,readers=readers)
     require(view==w.guard() and tuple(map(gt.readtext,controls))==expected,"画布或选中对象变化")
     return expected
 
@@ -340,11 +346,15 @@ def click_relative(w, control, origin, x, y):
 
 
 def switch(w,edits,number):
-    panel=gt.pause_until(lambda:gt.dialog(w.pid,"画面切换开关"),5,interval=.04)
+    ordinary=isinstance(number,tuple)
+    panel=gt.pause_until(lambda:gt.dialog(w.pid,"开关" if ordinary else "画面切换开关"),5,interval=.04)
     try:
-        require(gt.readtext(gt.child(panel,"Edit",3861))==number and
-                gui.SendMessage(gt.child(panel,"Button",4489),wc.BM_GETCHECK,0,0)==1,
-                "切换目标不符")
+        if ordinary:
+            require(gt.readtext(gt.child(panel,"Edit",9112))==number[1],"按键输入对象用户ID变化")
+        else:
+            require(gt.readtext(gt.child(panel,"Edit",3861))==number and
+                    gui.SendMessage(gt.child(panel,"Button",4489),wc.BM_GETCHECK,0,0)==1,
+                    "切换目标不符")
         tabs=[]
         def find_tab(handle,_):
             if gt.shown(handle) and gui.GetDlgCtrlID(handle)==1000 and gui.GetClassName(handle).startswith("Afx:"):
@@ -352,8 +362,8 @@ def switch(w,edits,number):
         gui.EnumChildWindows(panel,find_tab,None)
         tab=gt.only(tabs)
         require(gui.GetClassName(tab).startswith("Afx:"),"未知属性页结构")
-        click_relative(w,tab,panel,140,68)
-        gt.pause_until(lambda:gt.children(panel,"VSFlexGrid8N"),3,interval=.04)
+        click_relative(w,tab,panel,113 if ordinary else 140,68)
+        gt.pause_until(lambda:gt.children(panel,"VSFlexGrid8N") and any(gui.GetDlgCtrlID(h)==2767 for h in gt.children(panel,"ComboBox")),3,interval=.04)
         combo=gt.child(panel,"ComboBox",2767)
         require(gt.readtext(combo)==SHAPE,"开关图形不符")
         check=gt.child(panel,"Button",38124)

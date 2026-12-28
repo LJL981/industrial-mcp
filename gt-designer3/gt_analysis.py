@@ -136,7 +136,7 @@ def geometry(rows, width, height, mode="input", offset=0, limit=20, screen=""):
         groups[r["screen"]].append((x,y,x+w,y+h,item))
     total, pairs, per_screen = 0, [], Counter()
     require(offset>=0 and 1<=limit<=1000,"offset >= 0，limit 1 至 1000")
-    for screen,boxes in groups.items():
+    for page_name,boxes in groups.items():
         boxes.sort(key=lambda box:box[0])
         for n,(x,y,right,bottom,item) in enumerate(boxes):
             for j in range(n+1,len(boxes)):
@@ -149,7 +149,7 @@ def geometry(rows, width, height, mode="input", offset=0, limit=20, screen=""):
                 if offset<=total<offset+limit:
                     pairs.append(dict(left=item,right=other,intersection=[a,max(y,b),min(right,c)-a,dy]))
                 total += 1
-                per_screen[screen] += 1
+                per_screen[page_name] += 1
     result = page(outside,offset,limit) if mode=="outside" else dict(
         total=total,items=pairs,next_offset=offset+limit if total>offset+limit else None)
     return dict(mode=mode, screen=screen.upper(), canvas=[width,height],outside=len(outside), skipped=skipped,
@@ -246,6 +246,9 @@ def capabilities(rows,screen,object_id,series=None):
     available=in_place_fields([item for item in rows if item["screen"]==r["screen"]],r,series)
     if available:
         in_place=dict(dry_run=True,in_place=True)
+        if "OFF图形颜色" in available:
+            field="OFF图形颜色"
+            reason=None
     return dict(native_verified=False,in_place_fields=available,in_place_preflight=in_place,preflight_tool="gt_modify(dry_run=true)",palette_change=palette, **identity(r),shape=shape, variant=variant, on_shapes=[x.get("图形") for x in f.get("子记录",[]) if x.get("图形")],
                 library=library,field=field,before=f.get(field),
                 color_edit_supported=reason is None, reason=reason,retryable=False,
@@ -269,7 +272,7 @@ def in_place_fields(rows,r,series):
             candidates.append("字号")
         if f.get("字体") in TEXT_OPTIONS["字体"]:
             candidates.append("字体")
-    elif r["kind"]=="画面切换开关" and r["screen"].startswith("B-"):
+    elif r["kind"] in ("画面切换开关","开关") and r["screen"].startswith("B-"):
         candidates=SWITCH_FIELDS
     else:
         return {}
@@ -279,7 +282,7 @@ def in_place_fields(rows,r,series):
             before=state[key]
             c=PropertyChange(screen=r["screen"],id=int(r["id"]),field=field,before=before,
                              after=before if field in TEXT_OPTIONS else "000000")
-            prepare([r],[c])
+            prepare([r],[c],multi=True)
             target(rows,c)
             fields[field]=before
         except (KeyError,ValueError,TypeError):

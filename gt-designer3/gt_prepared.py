@@ -79,8 +79,10 @@ def capture_source(w, home, source_sha, display, table, rows, changes, groups, p
     folder.mkdir()
     before = {p:proof(p,raw_groups[p],groups[p],[c for c in changes if c.screen==p]) for p in pages}
     sizes = capture_windows(w,[{"window":v} for v in refs],home,folder/"windows_before")
+    started=time.perf_counter()
     if previews:
         _preview_pages(w,pages,folder/"before_preview",folder/"windows_before",sizes)
+    elapsed=round((time.perf_counter()-started)*1000,3)
     raw = table.read_bytes()
     write(folder/"station_source.csv",raw)
     bundle = dict(source_sha256=source_sha,display=display,startup=home,pictures=pictures,
@@ -90,6 +92,7 @@ def capture_source(w, home, source_sha, display, table, rows, changes, groups, p
     marker=folder/"baseline.tmp"
     write(marker,json.dumps(bundle,ensure_ascii=False).encode("utf8"))
     marker.rename(folder/"baseline.json")
+    return elapsed if previews else None
 
 
 def restore(folder, source_sha, source_rows, pages, previews, dest):

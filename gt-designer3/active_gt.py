@@ -14,9 +14,9 @@ TITLE=re.compile(r'^MELSOFT GT Designer3 \(GOT([123]000)\) ')
 PATH=re.compile(r'GOT([123]000)\)\s+\*?(.+?\.gt[wxy])(?:\s*\*?\s*(?: - \[|$))',re.I)
 
 
-def title_matches(title,path):
+def title_matches(title,path,*,editor_series=None):
     m=PATH.search(title)
-    if not m or SERIES.get(path.suffix.lower())!=int(m[1]):return False
+    if not m or (editor_series or SERIES.get(path.suffix.lower()))!=int(m[1]):return False
     name=m[2].casefold()
     full=str(path).casefold()
     head,dots,tail=name.partition('...')

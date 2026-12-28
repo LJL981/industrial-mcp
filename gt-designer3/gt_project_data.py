@@ -146,7 +146,38 @@ def verify_plan(before, after, changes, *, screens=None, linked_states=False, se
     pages = list(dict.fromkeys(c.screen for c in changes))
     if screens is not None:
         require(set(pages) <= set(pick(grouped(before), screens)), "清单超出指定画面")
-    if all(isinstance(c, Placement) for c in changes):
+    from gt_visual import Drawing
+    import gt_maintenance as mt
+    if any(isinstance(c,mt.Maintenance) for c in changes):
+        require(series==2000 and not linked_states and all(isinstance(c,mt.Maintenance) for c in changes),
+                "维护清单仅可独立比对 GTX")
+        require(not any(c.op in mt.GROUP_OPS for c in changes),"原生组合必须检查原厂记录")
+        require(screens is None or {c.destination for c in changes if c.destination}<=set(screens),
+                "复制目标页缺失")
+        proof=mt.verify(before,after,mt.plan(before,changes,4096,4096),4096,4096)
+        proof["changes"]=[c.model_dump(mode="json",exclude_none=True) for c in changes]
+        proof["native_only"]=["图片像素、组合、画布边界与层序须核对原厂回执"]
+    elif any(isinstance(c,Drawing) for c in changes) or (any(isinstance(c,Placement) for c in changes) and any(isinstance(c,PropertyChange) for c in changes)):
+        from gt_visual import verify as visual_verify
+        require(series==2000 and not linked_states and all(isinstance(c,(Drawing,Placement,PropertyChange)) for c in changes),
+                "绘图比较仅支持 GTX 原生图元与布局")
+        shapes=[c for c in changes if isinstance(c,Drawing)]
+        moves=[c for c in changes if isinstance(c,Placement)]
+        catalog=index(before)
+        targets={}
+        for c in moves:
+            key=c.screen,str(c.id)
+            require(key in catalog and key not in targets and rect(catalog[key]["fields"])==c.before and c.before!=c.after,
+                    "布局清单编号或原矩形不符")
+            targets[key]=c.after
+        props=[c for c in changes if isinstance(c,PropertyChange)]
+        require(not any(c.field.endswith("对齐") for c in props),"对齐须原生核验")
+        proof=visual_verify(before,after,shapes,targets,props)
+        proof.pop("drawings")
+        proof["native_only"]=[dict(screen=c.screen,rect=c.rect,pixels=c.kind=="bitmap",stack=c.stack)
+                              for c in shapes if c.kind=="bitmap" or c.stack]
+        proof["changes"]=[c.model_dump(mode="json",exclude_none=True) for c in changes]
+    elif all(isinstance(c, Placement) for c in changes):
         require(not linked_states, "布局不接受联动属性参数")
         catalog = index(before)
         targets = {}
@@ -164,7 +195,7 @@ def verify_plan(before, after, changes, *, screens=None, linked_states=False, se
         if linked_states:
             from gt_gty import plan, verify as verify_linked
             require(series in (None, 3000), "联动文本仅适用于 GTY")
-            proof = verify_linked(before, after, plan(before, changes))
+            proof = verify_linked(before, after, plan(before, changes),compare=True)
         else:
             require(series in (None, 2000), "GTY 文本属性核验须显式 linked_states=true")
             require(not any(c.field.endswith("对齐") for c in changes),
@@ -174,11 +205,12 @@ def verify_plan(before, after, changes, *, screens=None, linked_states=False, se
             require(len(keys)==len(changes), "清单同一对象字段重复")
             targets = prepare(before, changes, multi=True)
             proof = verify(before, after, pages, targets)
+    mismatch = bool(proof.get("mismatch_count"))
     reviews = len(proof["review_sizes"])
     return dict(**proof, planned_changes=len(changes), actual_changes=len(proof["changes"]),
-                review_required=bool(reviews), review_count=reviews, plan_matched=not reviews,
+                review_required=bool(reviews), review_count=reviews, plan_matched=not reviews and not mismatch,
                 unchanged_count=len(changes)-len(proof["changes"]),
-                plan_status="review_required" if reviews else "matched",
+                plan_status="mismatch" if mismatch else "review_required" if reviews else "matched",
                 scope="仅核对导出字段与清单。窗口尺寸待复核时不得判定通过。图片、共享表、联锁和现场行为另验。")
 
 

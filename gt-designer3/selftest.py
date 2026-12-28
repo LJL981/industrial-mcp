@@ -28,8 +28,8 @@ async def verify():
                 return result.structuredContent or json.loads(result.content[0].text)
             st=await call("gt_status")
             names={t.name for t in (await c.list_tools()).tools}
-            require(st.get("version")=="0.9.30", "Unexpected MCP version")
-            require(len(names)==52 and {"gt_gtx_patch","gt_project_export","gt_xref"} <= names, "Tool mismatch")
+            require(st.get("version")=="0.9.87", "Unexpected MCP version")
+            require(len(names)==53 and {"gt_gtx_patch","gt_project_export","gt_xref"} <= names, "Tool mismatch")
             bad = await call("gt_gtx_patch", path=str(Path(tmp)/"missing.GTX"),
                              output=str(Path(tmp)/"unused"),expected_sha256="0"*64,
                              changes=[dict(screen="B-1",id=10000,field="OFF图形库配色",before="蓝色",after="红色")])
@@ -44,6 +44,8 @@ async def verify():
             await call("gt_project_sample",output=str(demo))
             table=await call("gt_project_export",path=str(demo),output=str(csv),mode="objects")
             require(table["execution"]=="offline" and table["screens"]==2,"GTW export failed")
+            windows=await call("gt_check",project_id=str(csv),mode="window_instances")
+            require(windows.get("ok") and "definitions" in windows,"Window route unavailable")
             hits=await call("gt_xref",path=str(csv),screen="B-2",device="M100")
             require(hits["total"]==1 and hits["items"][0]["label"]=="MCP_TEST_100","GTW lookup failed")
             print(json.dumps(dict(version=st["version"],tools=len(names),execution=table["execution"],
@@ -56,7 +58,7 @@ async def verify():
 
 async def profiles():
     with TemporaryDirectory(prefix="gt_profiles_") as folder:
-        for mode,count in [("lite",10),("standard",26),("full",52)]:
+        for mode,count in [("lite",11),("standard",27),("full",53)]:
             cfg=StdioServerParameters(command=sys.executable, args=["-B","-X","utf8",str(ROOT/"server.py"),"--profile",mode],
                 env={**os.environ, "LOCALAPPDATA":folder, "GT_MCP_DIAGNOSTICS":"1"})
             async with stdio_client(cfg) as (r,w), ClientSession(r,w) as c:
@@ -69,7 +71,11 @@ async def profiles():
                     return result.structuredContent or json.loads(result.content[0].text)
                 st=await query("gt_status",timings=True)
                 require(st["profile"]==mode and st["tools"]==count,mode)
-                require(st["version"]=="0.9.30" and st["response_chars"]>=2000,"Status mismatch")
+                require(st["version"]=="0.9.87" and st["response_chars"]>=2000,"Status mismatch")
+                require("gt_build" in {t.name for t in tools},"Missing build entry")
+                planned=await query("gt_build",plan=dict(series=2000,model="GT25**-W",width=800,height=480,
+                                   font="轮廓黑体",plc="iQ-F"))
+                require(planned.get("state")=="validated" and not planned["native_check"],"Build preflight failed")
                 params=next(t.inputSchema["properties"] for t in tools if t.name=="gt_modify")
                 require({"previews","linked_states"}<=params.keys(),"Stale tool schema")
                 schemas={t.name:t.inputSchema["properties"] for t in tools}

@@ -105,11 +105,36 @@ def pause_until(check,seconds=4,*,interval=.12,start_phase=None):
     raise RuntimeError('未收到编辑器预期反馈')
 
 
-def _wait_saved(path, old):
+def thumbnail_prompt(pid, main, update=False):
+    """Acknowledge only the verified Chinese thumbnail question on this worker."""
+    require_private()
+    panel=dialog(pid,"MELSOFT GT Designer3 (GOT3000)")
+    if not panel or gui.IsWindowEnabled(main) or not gui.IsWindowEnabled(panel):
+        return False
+    if win32process.GetWindowThreadProcessId(main)[1]!=pid:
+        raise RuntimeError("保存窗口进程不符")
+    labels=[readtext(c).splitlines()[0] for c in children(panel,"Static")
+            if gui.GetDlgCtrlID(c)==21577 and readtext(c)]
+    if labels!=["更新引用创建功能中显示的缩略图信息吗？"]:
+        raise RuntimeError("保存遇到未识别的原厂对话框，未确认")
+    button=child(panel,"Button",6 if update else 7)
+    if not gui.IsWindowEnabled(button) or not readtext(button).startswith("是" if update else "否"):
+        raise RuntimeError("缩略图按钮不匹配")
+    gui.PostMessage(button,wc.BM_CLICK,0,0)
+    pause_until(lambda:not gui.IsWindow(panel),12)
+    return True
+
+
+def _wait_saved(path, old, window=None):
     """Require the new non-empty file to settle before checking ownership again."""
     last=None
+    handled=False
     def stable():
-        nonlocal last
+        nonlocal last,handled
+        if window and not gui.IsWindowEnabled(window.h):
+            if not handled:
+                handled=thumbnail_prompt(window.pid,window.h)
+            return False
         try:
             st=path.stat()
         except FileNotFoundError:
@@ -159,7 +184,7 @@ class EditWindow:
         if not ok:
             raise RuntimeError('未确认编辑器命令完成')
 
-    def pick(self,rect,zoom,*,readers=None):
+    def pick(self,rect,zoom,*,readers=None,slow=False):
         view=self.guard()
         x,y,w,h=rect
         point=(round((x+w/2+18)*zoom/100),round((y+h/2+18)*zoom/100))
@@ -192,15 +217,15 @@ class EditWindow:
             _key(self,view,wc.VK_ESCAPE,0x10001)
             pause_until(lambda:selected()==("","","",""),2,interval=.035)
             previous=selected()
-        deadline = time.monotonic()+18
+        deadline = time.monotonic()+(45 if slow else 18)
         for step in range(512):
             if time.monotonic()>deadline:
                 break
             self.post(view,wc.WM_KEYDOWN,wc.VK_TAB,0x000f0001)
             self.post(view,wc.WM_KEYUP,wc.VK_TAB,0xc00f0001)
-            end = time.monotonic()+.14
+            end = time.monotonic()+(.44 if slow else .14)
             while True:
-                time.sleep(.055 if self.series==3000 else .012)
+                time.sleep(.055 if self.series==3000 else (.038 if slow else .012))
                 current = selected()
                 if current!=previous or time.monotonic()>end:break
             if current==expected:
@@ -259,7 +284,7 @@ class EditWindow:
         self.post(self.h,wc.WM_COMMAND,0x2D7,0)  # GOT2000 1.410, Satellite accelerator table 1143, Ctrl+S
         try:
             if self.series in (2000,3000):
-                _wait_saved(self.path,old)
+                _wait_saved(self.path,old,self if self.series==3000 else None)
             else:
                 pause_until(lambda:self.path.exists() and self.path.stat().st_mtime_ns!=old,20)
                 time.sleep(.6)
@@ -295,8 +320,13 @@ def open_private(path,screen,*,report_ready=False):
     before={item['pid'] for item in active_gt.windows(path.parent)}
     proc=subprocess.Popen([launcher,path],cwd=launcher.parent,stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
     wait = "file_owner"
+    started=time.monotonic()
+    polls=0
+    idle=None
+    recover=None
     def find():
-        nonlocal wait
+        nonlocal wait,polls,idle,recover
+        polls+=1
         pids=[proc.pid] if series!=2000 else [p for p in active_gt.owners(path) if p not in before]
         wait = "file_owner"
         for pid in pids:
@@ -312,12 +342,25 @@ def open_private(path,screen,*,report_ready=False):
                 wait = "active_page"
                 if re.match(r'^[BW]-\d+:',active_gt.current_page(h)):
                     return pid
+                if series==3000 and not active_gt.current_page(h) and pid in active_gt.owners(path):
+                    if idle is None:
+                        idle=time.monotonic()
+                    elif time.monotonic()-idle>=1.5:
+                        recover=h
+                        return pid
+                else:
+                    idle=None
             except RuntimeError:pass
     try:
         pid=pause_until(find,30,start_phase="window")
     except EditorStartTimeout as exc:
         # Only expose the last unmet condition. Never forward a window title or restart the job.
-        raise EditorStartTimeout("window", wait) from exc
+        raise EditorStartTimeout("window", wait, round((time.monotonic()-started)*1000),polls) from exc
+    if recover:
+        from gt_page_editor import open_initial
+        if pid not in active_gt.owners(path) or not active_gt.title_matches(gui.GetWindowText(recover),path):
+            raise RuntimeError("无活动页的副本身份已变化")
+        open_initial(pid,recover,screen)
     if report_ready and series==2000:
         # The initial MDI title may precede the docking panes. Wait for the
         # current editor's empty check panel, required by the report workflow.
@@ -676,10 +719,40 @@ def _option_command(w,btn,kind,command):
         reason='菜单仍在初始化'
         if previous==last:return menu
     try:
-        menu=pause_until(ready,4 if kind=='check' else 10,interval=.035)
+        # The data browser may still be opening its animated menu after
+        # two rapid polls. Require the same enabled menu across a longer interval.
+        interval=.48 if kind!='check' else .035
+        menu=pause_until(ready,4 if kind=='check' else 10,interval=interval)
     except RuntimeError as exc:
         raise RuntimeError(f'选项菜单未就绪，{reason}') from exc
-    w.post(menu,wc.WM_CHAR,ord(command),1)
+    if kind!='check':
+        # Do not depend on a locale-specific menu mnemonic. Select without
+        # invoking, then require an enabled highlight on this exact command.
+        target=previous
+        gui.SendMessageTimeout(menu,0x1e5,target[2]-1,0,wc.SMTO_ABORTIFHUNG,500)  # MN_SELECTITEM
+        def selected():
+            if ready()!=menu or previous!=target:
+                raise RuntimeError("导出菜单在选择期间发生变化")
+            flags=gui.GetMenuState(target[1],target[2]-1,wc.MF_BYPOSITION)
+            return flags & wc.MF_HILITE and not flags & (wc.MF_DISABLED|wc.MF_GRAYED)
+        try:
+            pause_until(selected,3,interval=.035)
+            time.sleep(.12)
+            if not selected():raise RuntimeError("导出菜单高亮未稳定")
+        except RuntimeError as exc:
+            raise RuntimeError("菜单选择未确认，未发送导出命令") from exc
+        w.post(menu,wc.WM_KEYDOWN,wc.VK_RETURN,0x1c0001)
+        # Under load Windows may consume Enter while completing an animated
+        # popup. Only a still-tracking, unchanged popup can receive its mnemonic.
+        # Neither command is sent to the editor frame or to the Save As dialog.
+        deadline=time.monotonic()+1.35
+        while time.monotonic()<deadline:
+            if not gui.IsWindow(menu) or not shown(menu):return
+            time.sleep(.06)
+        if gui.IsWindow(menu) and shown(menu) and not dialog(w.pid,'另存为') and selected():
+            w.post(menu,wc.WM_CHAR,ord(command),1)
+    else:
+        w.post(menu,wc.WM_CHAR,ord(command),1)
 
 
 def _csv_controls(h):

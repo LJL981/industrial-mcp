@@ -72,7 +72,7 @@ class Handoff(TestCase):
 class Release(TestCase):
     def test_release_inventory(self):
         self.assertEqual(gt_background.VERSION,build_kit.VERSION)
-        self.assertEqual(build_kit.VERSION,"0.9.30")
+        self.assertEqual(build_kit.VERSION,"0.9.87")
         names=set(build_kit.modules(build_kit.ROOT))
         self.assertEqual(names,build_kit.MODULES)
         self.assertTrue({"gt_manifest.py","gt_prepared.py","test_v0927.py"} <= names)

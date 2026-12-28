@@ -133,7 +133,38 @@ def paint(w):
         gui.DeleteObject(bmp.GetHandle())
 
 
-def capture(w, pages, dest):
+@contextmanager
+def expanded_view(w):
+    """Render every child frame on a sufficiently large private viewport."""
+    if w.series!=3000:
+        yield
+        return
+    require_private(clipboard=True)
+    w.guard()
+    saved=gui.GetWindowPlacement(w.h)
+    try:
+        gui.ShowWindow(w.h,wc.SW_RESTORE)
+        gui.SetWindowPos(w.h,0,0,0,3080,2150,wc.SWP_NOZORDER|wc.SWP_NOACTIVATE)
+        time.sleep(.25)
+        yield
+    finally:
+        gui.SetWindowPlacement(w.h,saved)
+
+
+def maximize_view(w):
+    mdi=gt.only(gt.children(w.h,"MDIClient"))
+    frame=gui.SendMessage(mdi,wc.WM_MDIGETACTIVE,0,0)
+    require(frame and gui.GetWindowText(frame).startswith(w.screen+":"),"活动画面不符")
+    gui.SendMessage(mdi,wc.WM_MDIMAXIMIZE,frame,0)
+    return gui.GetClientRect(w.guard())[2:]
+
+
+def capture(w,pages,dest):
+    with expanded_view(w):
+        return _capture(w,pages,dest)
+
+
+def _capture(w, pages, dest):
     from PIL import Image
 
     dest.mkdir()
@@ -147,6 +178,7 @@ def capture(w, pages, dest):
             # The synchronous command completes before the forced native paint.
             # The clipboard sequence and editor PID are still checked per page.
             w.send_command(w.h,796)
+            view=maximize_view(w) if w.series==3000 else None
             paint(w)
             esc(w)
             raw = from_editor(w, 37303, wc.CF_DIB)
@@ -156,6 +188,8 @@ def capture(w, pages, dest):
             )
             header = struct.pack("<2sIHHI", b"BM", len(raw) + 14, 0, 0, 66)
             with Image.open(BytesIO(header + raw)) as im:
+                if view:
+                    require(view[0]>=im.width and view[1]>=im.height,f"{p} 视口 {view} 无法完整覆盖 {im.size}")
                 im.save(dest / (p + ".png"))
     finally:
         w.guard()
@@ -175,18 +209,32 @@ def _preview_pages(w, pages, dest, window_images, window_sizes):
             write(dest/name,(window_images/name).read_bytes())
 
 
-def preview(source, output, sha, screens):
+def preview(source, output, sha, screens, *, asset_hashes=False, native_groups=False):
     with private_project(source, output, sha, preview_only=True) as (_, tmp, dest, sha, timer):
         with session(tmp, "") as w:
             from gt_display import read_display
             display = read_display(w)
             data, check, *_ = reports(w, dest / "audit", timer, "original")
             pages = pick(grouped(data), screens)
+            groups=None
+            if native_groups:
+                import gt_groups
+
+                groups=gt_groups.inventory(w,data,pages)
+            assets=None
+            if asset_hashes:
+                from gt_maintenance import image_evidence
+
+                assets=image_evidence(w,data,pages)
+            timer.mark("before_capture")
             capture(w, pages, dest / "preview")
-        timer.mark("capture")
+            from gt_migration import window_proof
+            coverage=window_proof(data,pages,dest/"preview",display)
+            timer.mark("preview")
+        timer.mark("close_preview")
     return dict(
         output=str(dest),
-        screens=pages, display=display,
+        screens=pages, display=display,asset_hashes=assets,native_groups=groups,window_render=coverage,
         source_sha256=sha,
         check=check,
         **timer.report(),
@@ -338,7 +386,9 @@ def apply(source, output, expected, changes, previews, allow_existing=False, *, 
                 control,delta = data,[]
                 original_sizes = {}
                 if previews and not in_place:
+                    timer.mark("prepare_preview")
                     capture(w,pages,dest/"before_preview")
+                    timer.mark("before_preview")
                 timer.mark("baseline_evidence")
                 pictures = protected(w, groups)
                 timer.mark("protect")
@@ -359,7 +409,9 @@ def apply(source, output, expected, changes, previews, allow_existing=False, *, 
                     control,delta=control_export(w,data,dest)
                     original_sizes=capture_windows(w,delta,startup,dest/"windows_before")
                     if previews:
+                        timer.mark("prepare_preview")
                         _preview_pages(w,pages,dest/"before_preview",dest/"windows_before",original_sizes)
+                        timer.mark("before_preview")
                 open_page(w, startup, interval=.04)
                 timer.mark("patch")
                 if modified and not in_place:
@@ -417,6 +469,7 @@ def apply(source, output, expected, changes, previews, allow_existing=False, *, 
             reconcile(verified,delta,original_sizes,final_sizes,startup,display)
             timer.mark("window_evidence")
             if previews:
+                timer.mark("prepare_after_preview")
                 _preview_pages(w,pages,dest/"preview",dest/"windows_after",final_sizes)
                 timer.mark("preview")
         if parallel_shared:

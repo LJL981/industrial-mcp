@@ -3,6 +3,7 @@ import re
 
 from pydantic import TypeAdapter, ValidationError
 
+from gt_inplace import validate
 from gt_patch_native import SWITCH_FIELDS, TEXT_OPTIONS
 
 _BOOL = TypeAdapter(bool)
@@ -21,7 +22,6 @@ def _rejection(field, message, dry_run=None, *, code="INVALID_INPUT", **details)
 
 def inplace_rejection(changes, dry_run):
     """Keep the controller's existing validation authoritative for in-place operations."""
-    from gt_inplace import validate
     try:
         validate(changes)
     except ValueError as exc:

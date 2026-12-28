@@ -71,7 +71,8 @@ def expected(c):
     return "#"+c.after.upper() if c.field=="文本颜色" else c.after
 
 
-def verify(rows,after,targets):
+def verify(rows,after,targets,*,compare=False):
+    mismatches=[]
     normalized=deepcopy(after)
     lookup=index(normalized)
     changes=[]
@@ -80,13 +81,24 @@ def verify(rows,after,targets):
         f=lookup[key]["fields"]
         require(len(f.get("子记录",[]))==1,"状态数量发生变化")
         for label,c in edits.items():
-            for state in [f,f["子记录"][0]]:
+            values=[]
+            for name,state in zip(('OFF','ON'),[f,f['子记录'][0]]):
                 field=FIELDS[label]
-                require(state.get(field,"").upper()==expected(c),f"{key} {label} ON/OFF 回读不符")
+                value=state.get(field,"").upper()
+                require(value,f"{key} {label} 缺少回读")
+                values.append(value)
+                if value!=expected(c):
+                    require(compare,f"{key} {label} ON/OFF 回读不符")
+                    mismatches.append(dict(screen=c.screen,id=c.id,state=name,field=label,
+                                           expected=expected(c),actual=value))
                 state[field]=c.before
-            changes.append(dict(screen=c.screen,id=c.id,field=label,before=c.before,
-                                after=expected(c),states=["OFF","ON"]))
+            if any(v!=c.before.upper() for v in values):
+                changes.append(dict(screen=c.screen,id=c.id,field=label,before=c.before,
+                                    after=values[0] if values[0]==values[1] else dict(zip(("OFF","ON"),values)),
+                                    states=["OFF","ON"]))
     proof=verify_layout(rows,normalized,{})
+    if compare:
+        proof.update(mismatch_count=len(mismatches),mismatches=mismatches)
     actual=index(after)
     states=[linked_readback(actual[key]) for key in targets]
     return dict(**proof,changed_fields=len(changes),changes=changes,
@@ -215,3 +227,25 @@ def apply(path:str,output:str,expected_sha256:str,changes:list[PropertyChange],p
     return dict(project="project.GTY",output=str(dest),series=3000,display=display,
                 verified=proof,before=before,after=counts,cold_reopen=True,
                 source_sha256=expected_sha256,sha256=digest(saved),**timer.report())
+
+
+def capture_candidate(path:str,expected_sha256:str,pages:list[str],output:str,display:dict):
+    """Read a verified, unpublished candidate on a separate clipboard station."""
+    import layout_gt as gt
+    from gt_fast import session,write,preserve,Timing,digest
+    from gt_patch import capture
+    from gt_display import read_display
+    gt.require_private(clipboard=True)
+    timer=Timing()
+    with TemporaryDirectory(ignore_cleanup_errors=True) as work:
+        tmp=Path(work)/("G3"+uuid4().hex[:8]+".GTY")
+        raw=Path(path).read_bytes()
+        require(digest(raw)==expected_sha256,"截图副本版本不匹配")
+        write(tmp,raw)
+        with preserve(tmp),session(tmp,"") as w:
+            require(display==read_display(w),"截图机型或分辨率变化")
+            timer.mark("open")
+            capture(w,pages,Path(output))
+            timer.mark("preview")
+        require(tmp.read_bytes()==raw,"截图期间副本发生变化")
+    return timer.report()

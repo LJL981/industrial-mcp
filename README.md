@@ -8,9 +8,9 @@
 ![Platform](https://img.shields.io/badge/Platform-Windows-0078D6)
 [![Codex](https://img.shields.io/badge/Codex-TOML-181717)](codex.example.toml)
 [![WorkBuddy](https://img.shields.io/badge/WorkBuddy-JSON-2563EB)](workbuddy.example.json)
-[![GT Designer3](https://img.shields.io/badge/GT%20Designer3-0.9.30-16805D)](gt-designer3/)
+[![GT Designer3](https://img.shields.io/badge/GT%20Designer3-0.9.87-16805D)](gt-designer3/)
 
-[服务清单](#服务清单--services) · [快速上手](#快速上手--quick-start) · [文件校验](#文件校验--verification) · [GT Designer3 中文说明书](gt-designer3/MANUAL-0.9.30.md)
+[服务清单](#服务清单--services) · [快速上手](#快速上手--quick-start) · [文件校验](#文件校验--verification) · [GT Designer3 中文说明书](gt-designer3/MANUAL-0.9.87.md)
 
 ---
 
@@ -51,7 +51,7 @@
 
 | 服务 | 备份时的客户端状态 | 文件与恢复说明 |
 |---|---|---|
-| 三菱 GT Designer3 | Codex 开 | [0.9.30 稳定冻结快照](https://github.com/LJL981/industrial-mcp/tree/gt-designer3-v0.9.30/gt-designer3) · [操作说明](gt-designer3/MANUAL-0.9.30.md) · [验证记录](gt-designer3/V0.9.30-PLAN.md) · [盲测指南](gt-designer3/BLIND-TEST.md) · [0.9.0 快照](https://github.com/LJL981/industrial-mcp/tree/gt-designer3-v0.9.0/gt-designer3) · [0.6.5-rc1 快照](https://github.com/LJL981/industrial-mcp/tree/gt-designer3-v0.6.5-rc1/gt-designer3)。[源码和通用样例](gt-designer3/) 支持 GOT2000、GOT3000 隔离副本编辑与核验，保留 GOT1000 查询。WorkBuddy 完整离线盲测通过，未做现场验证。需 Python 3.12 x64，原厂操作需对应编辑器 |
+| 三菱 GT Designer3 | Codex 开 | [0.9.30 稳定冻结快照](https://github.com/LJL981/industrial-mcp/tree/gt-designer3-v0.9.30/gt-designer3) · [操作说明](gt-designer3/MANUAL-0.9.87.md) · [验证记录](gt-designer3/V0.9.87-PLAN.md) · [盲测指南](gt-designer3/BLIND-TEST.md) · [0.9.0 快照](https://github.com/LJL981/industrial-mcp/tree/gt-designer3-v0.9.0/gt-designer3) · [0.6.5-rc1 快照](https://github.com/LJL981/industrial-mcp/tree/gt-designer3-v0.6.5-rc1/gt-designer3)。[源码和通用样例](gt-designer3/) 支持 GOT2000、GOT3000 隔离副本编辑与核验，保留 GOT1000 查询。0.9.87 候选版通过本地离线测试，新增共享注释、静态窗口调用、位图核验和通信回读。WorkBuddy 完整盲测对应 0.9.30 稳定版，未做现场验证。需 Python 3.12 x64，原厂操作需对应编辑器 |
 | 基恩士 VT STUDIO Ver.8G | 源码快照，未加入配置模板 | [V1.5.0 冻结基线](https://github.com/LJL981/industrial-mcp/tree/keyence-vtstudio-mcp-v1.5.0/keyence-vtstudio-mcp) · [使用说明](keyence-vtstudio-mcp/README.md) · [验证记录及后续计划](keyence-vtstudio-mcp/PLAN.md)。15 个工具，编辑与原厂检查限简体中文 VT5 8.56，未做设备或现场验证。 |
 | InoTouchPad V18 | Codex 开 | [Python 服务及 itpeasy](inotouchpad/) |
 | Pro-face GP-Pro EX | Codex 开 | [本机源码副本](proface/)，参考[上游](https://github.com/jkdodin2003/proface-gpproex-mcp)构建，未验证与安装版逐字节一致 |

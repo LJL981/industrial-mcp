@@ -10,6 +10,7 @@ from gt_checks import rect, require
 from gt_identity import index
 from native_gt import digest
 
+BUILD_MARKER = bytes.fromhex("fffeff00fffeff03310039003500")
 MARKER = bytes.fromhex("fffeff00fffeff03320034003100")
 
 
@@ -38,9 +39,11 @@ def parse(page, b, count, *, image_only=False):
     require(4 <= len(title) <= 136, "画面名称格式异常")
     starts = []
     ids = set()
-    for found in re.finditer(re.escape(title), b):
+    marker = BUILD_MARKER if image_only and b[offset+len(title)+8:offset+len(title)+22]==BUILD_MARKER else MARKER
+    prefix = struct.pack("<I",int(page[2:]))+title if marker==BUILD_MARKER else title
+    for found in re.finditer(re.escape(prefix), b):
         j = found.end()
-        if b[j + 8 : j + 22] == MARKER:
+        if b[j + 8 : j + 22] == marker:
             ident = u32(b,j+22)
             if image_only:
                 require(10000 <= ident < 65536 and ident not in ids, f"{page} 对象组编号异常")
@@ -54,7 +57,7 @@ def parse(page, b, count, *, image_only=False):
     return title, starts
 
 
-def jpeg_proof(group, js, rows):
+def jpeg_proof(group, js, rows, *, depth=16, payloads=None):
     proofs = []
     photos = [rect(i["fields"]) for i in rows if i["kind"] == "JPEG"]
     for j in js:
@@ -64,7 +67,7 @@ def jpeg_proof(group, js, rows):
         box = (x, y, r - x, t - y)
         if box not in photos:
             continue
-        pos = j + 90 + ((r - x + 1) // 2) * 4 * (t - y)
+        pos = j + 90 + ((r-x) if depth==32 else ((r-x+1)//2)) * 4 * (t-y)
         require(group[pos : pos + 16] == bytes(8) + struct.pack("<ii", 15, 15), "JPEG 长度头不匹配")
         length = u32(group, pos + 16)
         jpg = group[pos + 20 : pos + 20 + length]
@@ -72,6 +75,8 @@ def jpeg_proof(group, js, rows):
             len(jpg) == length and jpg.startswith(b"\xff\xd8") and jpg.endswith(b"\xff\xd9"),
             "原始 JPEG 不完整",
         )
+        if payloads is not None:
+            payloads[digest(jpg)]=jpg
         proofs.append(
             dict(box=list(box), bytes=length, jpeg=digest(jpg), pixels=digest(group[j + 90 : pos]))
         )
@@ -168,6 +173,13 @@ def rgb565(value):
     return r >> 3, g >> 2, b >> 3
 
 
+def momentary(item):
+    f=item['fields']
+    return (item['kind']=='开关' and f.get('种类')=='开关 [条件 OFF] (动作1)'
+            and f.get('指示灯功能')=='按键触摸状态' and f.get('动作设置','').startswith('点动 ')
+            and f.get('按键输入对象用户ID','').isdecimal())
+
+
 def prepare(items, changes, *, multi=False):
     require(1 <= len(changes) <= 160, "每批需要 1 至 160 项")
     catalog = index(items)
@@ -188,7 +200,7 @@ def prepare(items, changes, *, multi=False):
             sub = f.get("子记录", [])
             require(
                 obj["kind"] in ("开关", "画面切换开关")
-                and f["种类"].endswith("[条件 OFF]")
+                and (f["种类"].endswith("[条件 OFF]") or (multi and c.field in SWITCH_FIELDS and momentary(obj)))
                 and f.get("图形") == SHAPE
                 and len(sub) == 1
                 and sub[0].get("种类") == "条件 ON"
@@ -196,8 +208,8 @@ def prepare(items, changes, *, multi=False):
                 prefix + "仅支持双状态 Rect_12 开关 OFF 填充色",
             )
         if c.field in SWITCH_FIELDS:
-            require(obj["kind"]=="画面切换开关" and f.get("切换目标指定")=="固定值"
-                    and f.get("画面编号","").isdecimal(),prefix+"仅适配固定画面切换")
+            require((obj["kind"]=="画面切换开关" and f.get("切换目标指定")=="固定值"
+                    and f.get("画面编号","").isdecimal()) or (multi and momentary(obj)),prefix+"仅适配固定画面切换或单动作点动")
         state,field=state_field(f,c.field)
         if not c.field.endswith("对齐"):
             require(state.get(field)==c.before, prefix+"原值不匹配")

@@ -26,10 +26,10 @@ class Profiles(IsolatedAsyncioTestCase):
 
     def test_profiles(self):
         self.assertEqual(resolve(), "full")
-        self.assertEqual((len(LITE), len(STANDARD)), (10,26))
+        self.assertEqual((len(LITE), len(STANDARD)), (11,27))
         names = {t.name for t in server.app._tool_manager.list_tools()}
         self.assertTrue(LITE < STANDARD < names)
-        self.assertEqual(len(names),52)
+        self.assertEqual(len(names),53)
         self.assertNotIn("gt_open_copy",STANDARD)
         with self.assertRaises(ValueError):
             client_key("../invalid")

@@ -35,13 +35,13 @@ class Guards(unittest.TestCase):
                 closed.assert_called_once_with(window)
                 self.assertNotEqual(opened.call_args.args[0],p)
 
-    def test_3000_reports_keep_original_timing(self):
+    def test_3000_reports_use_readiness_checks(self):
         with tempfile.TemporaryDirectory() as tmp, \
              patch.object(gt_fast.gt,'_export_open',return_value=([],[])) as export, \
              patch.object(gt_fast.gt,'_check_open',return_value=('report',0,0,[],[])) as check:
             gt_fast.reports(Mock(series=3000),Path(tmp)/'out',gt_fast.Timing(),'audit')
-            self.assertFalse(export.call_args.kwargs['batch'])
-            self.assertFalse(check.call_args.kwargs['batch'])
+            self.assertTrue(export.call_args.kwargs['batch'])
+            self.assertTrue(check.call_args.kwargs['batch'])
 
     def test_wait_for_writer_before_reading_export(self):
         import win32file

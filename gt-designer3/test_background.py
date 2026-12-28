@@ -23,7 +23,7 @@ class Isolation(unittest.TestCase):
             with patch.object(bg,'location',return_value=('WinSta0','Default')):
                 with self.assertRaises(RuntimeError):
                     bg.require_private()
-            with patch.object(bg,'location',return_value=('WinSta0',tag)),patch.object(bg,'_protected_desktop',return_value=True):
+            with patch.object(bg,'location',return_value=('WinSta0',tag)),patch.object(bg,'_protected_desktop',return_value=True),patch.object(bg,'non_input_desktop',return_value=True):
                 bg.require_private()
                 with self.assertRaises(RuntimeError):
                     bg.require_private(clipboard=True)

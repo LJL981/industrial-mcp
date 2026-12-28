@@ -89,10 +89,10 @@ def _limited(data, args, text, budget):
     if len(_json(base)) > budget - 100:
         # Unusually large metadata. Never pass a partial write plan as next_args.
         keys = ("ok state error_code retryable ready dry_run delivery_ready verification "
-                "stage dispatched write_attempted field csv_failure startup_phase startup_wait timing_summary timing_delta "
+                "service_ms timing_file timing_sha256 mismatch_count stage dispatched write_attempted field csv_failure startup_phase startup_wait startup_stats preview_ms timing_summary timing_delta "
                 "call_id checks authorization_required check_evidence "
                 "review_required review_count unexpected_fields actual_changes planned_changes "
-                "cold_reopen errors warnings blockers_count verification_scope "
+                "native_passed plan_matched evidence_complete outline_unconfirmed cold_reopen errors warnings blockers_count verification_scope "
                 "next_args_in_file total match_status next_offset task_id "
                 "version profile tools message hint output project_id output_project_id project_file sha256 source_sha256 "
                 "plan_status plan_matched replayed cache_source cache_age_seconds manifest manifest_sha256 "

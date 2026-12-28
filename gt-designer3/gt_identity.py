@@ -101,8 +101,13 @@ def review_csv(source, candidate, offset=0, limit=40):
     return review(records(source),records(candidate),offset,limit)
 
 
-def verify_layout(before, after, targets):
+def verify_layout(before, after, targets, *, drawings_only=False):
     """Keep row order, IDs, bindings, drawings and states. Only allow declared moves."""
+    if drawings_only and not targets and not any(r["id"] for r in (*before,*after)):
+        require(before and len(before)==len(after) and
+                all((a["screen"],a["kind"],fields(a))==(b["screen"],b["kind"],fields(b))
+                    for a,b in zip(before,after,strict=True)),"无编号图元顺序或字段变化")
+        return dict(objects=len(after),controls=0,moved=0,review_sizes=[],renumbered=0,unexpected_fields=0)
     old, new = index(before), index(after)
     require(old.keys()==new.keys(), '对象编号集合变化，停止发布')
     require(targets.keys()<=old.keys(), '移动清单含未知对象')

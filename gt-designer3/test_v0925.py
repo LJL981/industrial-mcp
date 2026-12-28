@@ -118,7 +118,7 @@ class PropertyDialogs(unittest.TestCase):
         self.enterContext(patch.object(gt,"children",return_value=[777]))
         self.enterContext(patch.object(gt,"shown",return_value=True))
         self.enterContext(patch.object(gt.gui,"EnumChildWindows",side_effect=lambda panel,cb,arg:cb(555,arg)))
-        self.enterContext(patch.object(gt.gui,"GetDlgCtrlID",return_value=1000))
+        self.enterContext(patch.object(gt.gui,"GetDlgCtrlID",side_effect=lambda h:1000 if h==555 else 2767))
         self.enterContext(patch.object(gt.gui,"GetClassName",return_value="Afx:test"))
         self.enterContext(patch.object(gt.gui,"SendMessage",side_effect=lambda h,*args:int(h==4489)))
         self.enterContext(patch.object(gt.gui,"GetParent",return_value=444))

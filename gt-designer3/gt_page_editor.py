@@ -67,11 +67,34 @@ def _select(tree, screen):
     category = categories[0]
     gui.SendMessage(tree, 0x1102, 2, category)
     pages = list(nodes(category))
+    if not n:
+        pages = [(key,title) for key,title in pages if re.match(rf"^(?:{family}-)?0*[1-9]\d*(?![0-9])",title)]
+        require(bool(pages),"原厂画面树没有可打开的基本画面")
+        n = re.match(rf"^(?:{family}-)?0*([1-9]\d*)",pages[0][1]).group(1)
     selected = [key for key, title in pages if re.match(rf"^(?:{family}-)?0*{n}(?![0-9])", title)]
     require(len(selected) == 1, f"未找到唯一画面 {screen}，前缀 {[t[:5] for _, t in pages[:3]]}")
     node = selected[0]
     gui.SendMessage(tree, 0x110B, 9, node)
     require(gui.SendMessage(tree, 0x110A, 9, 0) == node, "画面树选中失败")
+    return family+"-"+n
+
+
+def open_initial(pid, hwnd, screen=""):
+    """Caller already verified the isolated process and its temporary path."""
+    gt.require_private()
+    require(gt.main_window(pid)==hwnd and gui.IsWindowEnabled(hwnd),"编辑器尚未就绪")
+    gui.PostMessage(hwnd,wc.WM_COMMAND,0x2E7,0)
+    dlg=gt.pause_until(lambda:gt.dialog(pid,"打开画面"))
+    pythoncom.CoInitialize()
+    try:
+        selected=_select(gt.child(dlg,"SysTreeView32",6558),screen or "B-")
+    finally:
+        pythoncom.CoUninitialize()
+    button=gt.child(dlg,"Button",6595)
+    require("打开" in gt.readtext(button) and gui.IsWindowEnabled(button),"打开画面按钮不可用")
+    gui.PostMessage(button,wc.BM_CLICK,0,0)
+    gt.pause_until(lambda:active_gt.current_page(hwnd).startswith(selected+":"))
+    return selected
 
 
 def _activate_open_page(w, screen):

@@ -76,6 +76,8 @@ def _error(exc):
         info = dict(ok=False, error_code="EDITOR_START_TIMEOUT", retryable=False,
                     startup_phase=exc.editor_start_phase, message=str(exc),
                     hint="检查隔离编辑器启动状态，勿切换前台或重复写入")
+        if exc.startup_stats:
+            info["startup_stats"]=exc.startup_stats
         if exc.startup_wait:
             info["startup_wait"] = exc.startup_wait
         return info
@@ -131,7 +133,7 @@ def _recovery(state, dest):
         state.update(next_tool="gt_check", next_args=dict(project_id=state["project_id"], mode="native", resume=True))
     elif operation == "gt_design_preview" and state.get("screens"):
         state.update(next_tool="gt_preview", next_args=dict(project_id=state["project_id"],
-                                                           screen=state["screens"], resume=True))
+                                                           screen=state["screens"], resume=True,**state.get("preview_options",{})))
 
 
 class Store:
@@ -197,7 +199,9 @@ class Store:
         index = self.root / (pid+".cache")
         cache = index.with_suffix(".csv")
         try:
-            if index.is_symlink() or cache.is_symlink() or not 0 <= time.time()-index.stat().st_mtime < 3600:
+            # Windows file timestamps may lead the process clock by one timer tick.
+            stamp = index.stat().st_mtime
+            if index.is_symlink() or cache.is_symlink() or not -0.05 <= time.time()-stamp < 3600:
                 return None
             item = read(index)
             if isinstance(item,dict) and "display" in item and item.get("file")==cache.name and digest(cache)==item.get("sha256"):
@@ -255,7 +259,14 @@ class Store:
         receipt = folder / "state.json"
         if not receipt.is_file():
             raise Problem("UNKNOWN_TASK", "无此任务记录")
-        result = read(receipt)
+        if folder.is_symlink() or folder.is_junction() or receipt.is_symlink():
+            raise Problem("OUTPUT_CHANGED","任务目录或回执不允许链接")
+        try:
+            result = read(receipt)
+            if result.get("task_id",tid)!=tid or not isinstance(result["state"],str):
+                raise ValueError
+        except (KeyError,TypeError,ValueError):
+            raise Problem("OUTPUT_CHANGED","任务回执损坏，禁止重放") from None
         if result["state"] == "running":
             with (folder/"lock").open("r+b") as lock:
                 try:
@@ -268,9 +279,12 @@ class Store:
                 result = read(receipt)
         _recovery(result, Path(result["output"]))
         if result["state"] == "done":
+            if not isinstance(result.get("artifacts"),dict) or not result["artifacts"]:
+                raise Problem("OUTPUT_CHANGED","缺少任务证据索引")
             for filename, sha in result["artifacts"].items():
-                p = Path(filename)
-                if not p.is_file() or digest(p) != sha:
+                from gt_bundle import artifact
+                p = artifact(folder,filename)
+                if digest(p) != sha:
                     raise Problem("OUTPUT_CHANGED", "已发布结果缺失或变化，不会重新写入")
             if result.get("operation") in WRITES and "verification" not in result:
                 detail = folder/"detail.json"
@@ -307,6 +321,8 @@ class Store:
         folder = self.root / tid
         folder.mkdir(exist_ok=True)
         receipt = folder / "state.json"
+        if folder.is_symlink() or folder.is_junction() or receipt.is_symlink() or (folder/"lock").is_symlink():
+            raise Problem("OUTPUT_CHANGED","任务目录、锁和回执不允许链接")
         with (folder / "lock").open("a+b") as lock:
             lock.seek(0)
             try:
@@ -317,7 +333,12 @@ class Store:
             dest = folder / (("copy.GTY" if data["series"]==3000 else "copy.GTX") if single_file else "result")
             count = 0
             if receipt.exists():
-                old = read(receipt)
+                try:
+                    old = read(receipt)
+                    if old.get("task_id",tid)!=tid or old["state"] not in ("done","running","failed","interrupted","cancelled"):
+                        raise ValueError
+                except (ValueError,KeyError,TypeError,AttributeError):
+                    raise Problem("OUTPUT_CHANGED","任务回执损坏，禁止重放") from None
                 if old["state"] == "done":
                     return dict(self.task(tid), replayed=True)
                 _recovery(old, dest)
@@ -331,6 +352,8 @@ class Store:
             state.update(attempt_count=count + 1, max_attempts=MAX_ATTEMPTS)
             if tool == "gt_design_preview":
                 state["screens"] = params["screens"]
+                options={k:True for k in ("asset_hashes","native_groups") if params.get(k)}
+                if options:state["preview_options"]=options
             save(receipt, state)
 
             async def progress(progress, total=None, message=None):
@@ -344,9 +367,18 @@ class Store:
                 args = dict(params, path=data["path"], output=str(dest))
                 if tool != "gt_project_audit":
                     args["expected_sha256"] = data["sha256"]
+                if tool=="gt_gty_patch" and params.get("previews"):
+                    pages=list(dict.fromkeys(c["screen"] for c in params["changes"]))
+                    original=await self.run(pid,"gt_design_preview",dict(screens=pages),report=report)
+                    if original.get("state")!="done" or not original.get("ok"):
+                        raise Problem("PREVIEW_UNAVAILABLE","修改前截图未就绪，未写入。请核查原图任务")
+                    images={page:dict(path=p,sha256=original["artifacts"][p])
+                            for page,p in zip(pages,original["images"],strict=True)}
+                    args["_baseline"]=dict(task_id=original["task_id"],source_sha256=original["source_sha256"],
+                                           display=original["display"],images=images)
                 flag = folder / ("cancel-" + attempt)
                 result = await gt_background.execute(tool, args, progress=progress, cancelled=flag.exists)
-                for key_name in ("call_id","phase_ms","elapsed_seconds"):
+                for key_name in ("call_id","phase_ms","elapsed_seconds","isolation"):
                     if key_name in result:
                         state[key_name] = result[key_name]
                 if tool == "gt_gtx_edit":
@@ -354,6 +386,9 @@ class Store:
                                  scope="共享注释表冷重开验证，未运行原厂画面检查")
                 if tool == "gt_design_preview":
                     state["screens"] = result.get("screens",[])
+                    if result.get("window_render") is not None:state["window_render"]=result["window_render"]
+                    if result.get("native_groups") is not None:state["native_groups"]=result["native_groups"]
+                    if result.get("asset_hashes") is not None:state["asset_hashes"]=result["asset_hashes"]
                     state["images"] = [str(dest/"preview"/(s+".png")) for s in state["screens"]]
                 if result["source_sha256"] != data["sha256"]:
                     raise ValueError("操作期间源文件版本变化")
@@ -402,6 +437,16 @@ class Store:
                           "in_place","edit_execution","shared_tables_verified","property_dialogs","preflight_reused","visual_verified","startup_screen"):
                     if k in result and not isinstance(result[k], (dict,list)):
                         state[k] = result[k]
+                steps=result.get("steps",{})
+                preview_ms={k:round(1000*steps[v],3) for k,v in (("before","before_preview"),("after","preview")) if v in steps}
+                if result.get("preview_steps"):
+                    preview_ms["after"]=round(result["preview_steps"]["preview"]*1000,3)
+                    state["before_preview_reused"]=bool(original.get("replayed"))
+                    if not state["before_preview_reused"]:
+                        preview_ms["before"]=original.get("preview_ms",{}).get("after")
+                    state["before_preview_task"]=original["task_id"]
+                if preview_ms:
+                    state["preview_ms"]=preview_ms
                 if result.get("display"):
                     state["display"] = result["display"]
                 if result.get("object_cache_seeded"):

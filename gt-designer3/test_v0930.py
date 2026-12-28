@@ -101,7 +101,7 @@ class CompactReplies(Fixtures, TestCase):
             diag.record("lite", "gt_check", "OK", diag.time.perf_counter(), arguments={"mode":name})
         for tool in sorted(gt_profiles.LITE):
             diag.record("lite", tool, "OK", diag.time.perf_counter())
-        data = dict(diag.snapshot(start), ok=True, version="0.9.30", profile="lite", tools=10)
+        data = dict(diag.snapshot(start), ok=True, version="0.9.30", profile="lite", tools=len(gt_profiles.LITE))
         for budget in (2000, 4000):
             view = self.reduce(data, budget)
             self.assertEqual(view["timing_summary"], data["timing_summary"])
@@ -109,7 +109,7 @@ class CompactReplies(Fixtures, TestCase):
             self.assertEqual(delta["from_snapshot_id"], start)
             self.assertEqual(delta["summary"],data["timing_delta"]["summary"])
             self.assertEqual(delta["checks_count"], len(diag.CHECK_MODES))
-            self.assertEqual(delta["tools_count"], 10)
+            self.assertEqual(delta["tools_count"], len(gt_profiles.LITE))
 
     def test_blocking_receipt_not_lost_when_items_are_large(self):
         evidence = dict(available=True, csv="evidence/check.csv", sha256="f"*64,

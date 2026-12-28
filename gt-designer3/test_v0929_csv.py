@@ -34,14 +34,33 @@ class CsvGuards(TestCase):
         self.assertEqual(gt._popup_windows(42), [4])
 
     def test_browser_waits_for_stable_enabled_menu_then_sends_once(self):
-        self.mock(gt, "_popup_windows", side_effect=[[], [], [8], [8], [8], [9], [9]])
-        self.sent.side_effect = [(1, 0), (1, 23), (1, 23), (1, 24), (1, 24)]
-        self.state.side_effect = [gt.wc.MF_GRAYED, 0, 0, 0]
+        self.mock(gt, "_popup_windows", side_effect=[[], [], [8], [8], [8], [9], [9], [9], [9]])
+        self.sent.side_effect = [(1, 0), (1, 23), (1, 23), (1, 24), (1, 24), (1,0), (1,24), (1,24)]
+        self.state.side_effect = [gt.wc.MF_GRAYED, 0, 0, 0, 0, gt.wc.MF_HILITE, 0, gt.wc.MF_HILITE]
+        self.mock(gt.gui,"IsWindow",return_value=False)
         gt.request_export(self.window, {1005: 5})
         self.assertEqual(self.window.post.call_args_list, [
-            call(5, gt.wc.BM_CLICK, 0, 0), call(9, gt.wc.WM_CHAR, ord("x"), 1)])
-        self.assertEqual(self.sent.call_count, 5)
+            call(5, gt.wc.BM_CLICK, 0, 0), call(9, gt.wc.WM_KEYDOWN, gt.wc.VK_RETURN, 0x1c0001)])
+        self.assertEqual(self.sent.call_count, 8)
+        self.sent.assert_any_call(9,0x1e5,1,0,gt.wc.SMTO_ABORTIFHUNG,500)
+        self.clock.sleep.assert_any_call(.48)
+        self.clock.sleep.assert_called_with(.12)
         self.require_private.assert_called_once()
+
+    def test_confirmed_stale_popup_uses_only_its_own_mnemonic(self):
+        self.mock(gt, "_popup_windows", return_value=[9]).side_effect=[[]]+[[9]]*12
+        self.mock(gt.gui,"IsWindow",return_value=True)
+        self.mock(gt,"shown",return_value=True)
+        self.state.return_value=gt.wc.MF_HILITE
+        gt.request_export(self.window,{1005:5})
+        self.assertEqual(self.window.post.call_args_list[-1],call(9,gt.wc.WM_CHAR,ord("x"),1))
+        self.assertEqual(self.window.post.call_count,3)
+
+    def test_no_confirmation_without_highlight(self):
+        self.mock(gt,"_popup_windows",side_effect=[[]]+[[8]]*100)
+        with self.assertRaisesRegex(RuntimeError,"菜单选择未确认"):
+            gt.request_export(self.window,{1005:5})
+        self.window.post.assert_called_once_with(5,gt.wc.BM_CLICK,0,0)
 
     def test_unexpected_browser_command_never_dispatched(self):
         self.mock(gt, "_popup_windows", side_effect=[[]]+[[8]]*150)

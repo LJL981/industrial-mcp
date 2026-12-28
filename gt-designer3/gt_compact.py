@@ -11,6 +11,11 @@ from pydantic import ConfigDict, Field
 from native_gt import CommentEdit
 
 from gt_batch import Placement
+from gt_visual import Drawing, Maintenance
+from gt_maintenance import ProtectedImage
+from gt_layers import Layer
+from gt_builder import Plan
+from gt_migration import Conversion
 from gt_context import Store, Problem, error
 from gt_patch_native import PropertyChange
 from gt_palette import PaletteChange
@@ -42,6 +47,7 @@ def choose_route(changes):
 
 
 def register(app, profile):
+    from gt_validation import patch_rejection
     store = Store()
     default = "summary" if profile == "lite" else "normal"
     size = 5 if profile == "lite" else 15
@@ -126,6 +132,42 @@ def register(app, profile):
         return {k:row[k] for k in keys}
 
     @expose
+    async def gt_build(plan: Plan | Conversion, dry_run: bool=True, output: str="") -> dict[str, object]:
+        """mode=convert 使用原厂向导从 GTX 另存 GTY。指定 project_id、model、width、height、scaling=fit/keep 和 scale_windows。省略 mode 从零新建。GT25**-W 800×480 轮廓黑体或 GT37**-WX 1280×800、GT37**-X 1024×768、GT37**-FH 1920×1080 微软雅黑或 UD黑体。首屏 B-1。先预检，正式调用指定新目录。离线 GB/GD/M/D/X/Y，禁止写入 X。位开关的 lamp_device、visible_when_on、enabled_when_on 分别指定反馈、显示和操作允许位。开关 action 指定单一动作。visible_when_off、enabled_when_off 与同类 ON 条件互斥。groups 定义多列共享注释，注释显示传 group/comment。画面调用 target 指向 W 页，可指定 W 页尺寸。位图传 image/image_sha256 和尺寸。单页最多128项。看 unresolved 和 delivery_ready。"""
+        import gt_background
+        from gt_builder import compile_plan,validate
+        if isinstance(plan,Conversion):
+            from gt_migration import validate
+            source=store.get(plan.project_id)
+            validate(plan,source)
+            if dry_run:
+                if output:raise ValueError("预检不接受输出目录")
+                return dict(state="validated",mode="convert",delivery_ready=False,verification="preflight",source_sha256=source["sha256"],native_check=False,
+                            risks=["分辨率、窗口位置、字体和驱动需单独复核"],next_tool="gt_build",
+                            next_args=dict(plan=plan.model_dump(),dry_run=False))
+            if not output.strip():raise ValueError("指定新输出目录")
+            return await gt_background.execute("gt_convert",dict(plan=plan,path=source["path"],
+                expected_sha256=source["sha256"],output=output),progress=app.get_context().report_progress,timeout=300)
+        try:
+            plan=compile_plan(plan)
+            counts=validate(plan)
+        except ValueError as exc:
+            if not dry_run:raise
+            return dict(ok=False,ready=False,delivery_ready=False,state="blocked",native_check=False,
+                        series=plan.series,operation="build",verification="blocked",error_code="INVALID_PLAN",
+                        blockers=[str(exc)[:500]],message=str(exc)[:500],retryable=False)
+        if dry_run:
+            if output:
+                raise ValueError("预检不接受输出目录")
+            from gt_acceptance import preflight
+            return dict(state="validated",native_check=False,**preflight(plan),**counts,next_tool="gt_build",
+                        next_args=dict(plan=plan.model_dump(exclude_defaults=True),dry_run=False))
+        if not output.strip():
+            raise ValueError("指定新输出目录")
+        return await gt_background.execute("gt_build",dict(plan=plan,output=output),
+                                           progress=app.get_context().report_progress, timeout=120+counts["objects"]*6+counts["screens"]*3)
+
+    @expose
     async def gt_project_info(path: str) -> dict[str, object]:
         """传入磁盘工程路径，返回 project_id、指纹和按扩展名判断的系列。未打开或解析工程。"""
         return store.info(path)
@@ -186,9 +228,9 @@ def register(app, profile):
 
     @expose
     async def gt_compare(original_id: str, modified_id: str, offset: int=0, limit: int=size, languages: bool=False,
-                         auto_page: bool=False, changes: list[PropertyChange | Placement] | None=None,
+                         auto_page: bool=False, changes: list[PropertyChange | Placement | Drawing | Maintenance] | None=None,
                          linked_states: Annotated[bool, Field(description="仅 GTY 联动文字核验传 true。GTX 的 OFF 和 ON 图形颜色按原清单分别核验，省略此参数。")]=False) -> dict[str, object]:
-        """原工程与 output_project_id 对比。传原 changes 严格核验所有导出字段，GTY 文本需 linked_states=true，GTX 禁用此参数。检查 plan_matched/review_required。languages=true 单独比较 GTX 共享注释。"""
+        """原工程与 output_project_id 对比。传原 changes 严格核验所有导出字段，层序、位图像素与置底只能查写入回执，GTY 文本需 linked_states=true，GTX 禁用此参数。检查 plan_matched/review_required。GTY 预期不符见 mismatches。languages=true 单独比较 GTX 共享注释。"""
         if (languages and changes is not None) or (linked_states and changes is None):
             raise ValueError("清单不得混用共享注释比较，linked_states 须提供清单")
         if auto_page:
@@ -368,37 +410,65 @@ def register(app, profile):
 
     @expose
     async def gt_check(project_id: str, resume: bool=False,
-                       mode: Literal["native","summary","navigation","addresses","input","outside","capabilities","editable","text_metrics","languages","inventory","manifest","clearance","coverage"]="native",
+                       mode: Literal["native","summary","navigation","addresses","input","outside","capabilities","editable","text_metrics","languages","inventory","manifest","clearance","coverage","visual_inventory","object_inventory","asset_inventory","state_inventory","communication","window_instances"]="native",
                        width: int=0, height: int=0, screen: str="", object_id: int=0,
                        offset: int=0, limit: int=20, font: str="", pixel_size: int=0, auto_page: bool=False,
                        min_gap: int | None=None, baseline: str="", changes_only: bool=False,
                        language: str="all", issues_only: bool=False,
-                       refresh: Annotated[bool, Field(description="仅 native 新检查。不得和 resume 同传，失败回执不能靠刷新绕过。")]=False,
-                       output: Annotated[str, Field(description="仅 manifest。省略则自动创建目录，指定时须是尚不存在的新目录。")]="",
+                       refresh: Annotated[bool, Field(description="native 或 manifest+include_native 新检查。不得和 resume 同传，失败回执不能靠刷新绕过。")]=False,
+                       output: Annotated[str, Field(description="仅 manifest。自动建父目录，目标须不存在。")]="",
+                       include_native: Annotated[bool, Field(description="仅 manifest。复用同版本原厂检查与对象表，refresh=true 强制新检查。")]=False,
                        include_languages: Annotated[bool, Field(description="仅 GTX 的 manifest 清单可附共享注释。")]=False,
                        reported_addresses: Annotated[list[str] | None, Field(description="仅 mode=manifest。按原顺序逐项提供待核对的地址，勿预先去重。")]=None) -> dict[str, object]:
-        """默认原厂检查，refresh=true 仅 native 强制新检查，receipt 为旧回执。manifest 导出完整 CSV、JSON、哈希与统计，output 可传新本地目录，GTX 可 include_languages=true，reported_addresses 传逐个地址的完整清单核对遗漏、多余和重复。EDITOR_START_TIMEOUT 仅在可重试时等待 retry_after_ms 毫秒后按 next_args 显式 resume 一次。clearance 查输入控件，coverage 查所有矩形，须传 min_gap（0 仅相交），baseline 可传旧工程标识，changes_only 过滤未变化项。inventory 汇总地址与跳转，按顶层 next_offset 同步续读。auto_page=true 每类最多1000项。languages 读 GTX 共享注释。text_metrics 自动测直接文本和 GTX 共享注释，language 可选 all/direct/T1/T2，issues_only 只列负余量，baseline 传旧 project_id 对比。font、pixel_size 可省略。summary 概况，navigation 跳转，addresses 地址，input 和 outside 须给宽高，capabilities 单项能力须给画面和编号。editable 批量列 GTX/GTY 原位属性与原值，可用 screen 过滤。"""
+        """communication 从磁盘副本读取原厂连接和端口设置。未知字段为 null，禁用地址并非已启用。state_inventory 查各状态字体及注释引用，无法据字族确认轮廓时标为 null。object_inventory 查对象摘要 key 和整页 page_keys，asset_inventory 查图片实例。window_instances 查窗口引用、影响页及占位尺寸，可传 baseline 对照全工程。visual_inventory 查询原生图元候选及外观能力。默认原厂检查。manifest 可传 include_native=true 合并原厂检查。refresh 强制新检查，receipt 为历史回执。manifest 导出完整 CSV、JSON、哈希与统计，output 可传新本地目录，GTX 可 include_languages=true，reported_addresses 传逐个地址的完整清单核对遗漏、多余和重复。EDITOR_START_TIMEOUT 仅在可重试时等待 retry_after_ms 毫秒后按 next_args 显式 resume 一次。clearance 查输入控件，coverage 查所有矩形，须传 min_gap（0 仅相交），baseline 可传旧工程标识，changes_only 过滤未变化项。inventory 汇总地址与跳转，按顶层 next_offset 同步续读。auto_page=true 每类最多1000项。languages 读 GTX 共享注释。text_metrics 自动测直接文本和 GTX 共享注释，language 可选 all/direct/T1/T2，issues_only 只列负余量，baseline 传旧 project_id 对比。font、pixel_size 可省略。summary 概况，navigation 跳转，addresses 地址，input 和 outside 须给宽高，capabilities 单项能力须给画面和编号。editable 批量列 GTX/GTY 原位属性与原值，可用 screen 过滤。"""
         if auto_page:
             limit = 1000
-        if refresh and (mode!="native" or resume):
-            raise ValueError("refresh 仅适用于 native 新检查，不能与 resume 合用")
-        if mode!="manifest" and (output or include_languages or reported_addresses is not None):
+        if refresh and (mode!="native" and not (mode=="manifest" and include_native) or resume):
+            raise ValueError("refresh 仅适用于 native 或 manifest+include_native 新检查，不能与 resume 合用")
+        if mode!="manifest" and (output or include_native or include_languages or reported_addresses is not None):
             raise ValueError("output、include_languages 和 reported_addresses 仅用于 manifest。核对地址清单请用 mode=manifest，mode=addresses 仅查询地址。")
+        if mode=="communication":
+            import gt_background
+            if resume or screen or offset or baseline or object_id or min_gap is not None or language!="all" or issues_only or changes_only:
+                raise ValueError("communication 只接受完整工程")
+            info=store.get(project_id)
+            if info["series"] not in (2000,3000):raise Problem("UNSUPPORTED","仅 GTX/GTY")
+            return await gt_background.execute("gt_network_read",dict(path=info["path"],expected_sha256=info["sha256"]))
         if mode=="manifest":
             if resume or screen or offset or baseline or object_id or min_gap is not None or language!="all" or issues_only or changes_only:
                 raise ValueError("manifest 为完整工程清单，不可限定画面、偏移或混用其他模式参数")
-            from gt_manifest import export_manifest
+            from gt_manifest import export_manifest, _destination
             info=store.get(project_id)
             if include_languages and info["series"]!=2000:
                 raise Problem("UNSUPPORTED","共享注释仅支持 GTX")
-            table=await store.table(project_id)
-            meta=store.cache_info(project_id)
             from gt_context import digest
+            if output:
+                _destination(output)
+            native=None
+            if include_native:
+                if info["series"] not in (2000,3000):
+                    raise Problem("UNSUPPORTED","合并原厂检查仅适用于 GTX 和 GTY")
+                task=await run(project_id,"gt_project_audit",{},False,refresh=refresh)
+                if task.get("state")!="done" or not task.get("ok"):
+                    return task
+                from pathlib import Path
+                table=Path(task["export"])
+                if task["source_sha256"]!=info["sha256"]:
+                    raise Problem("STALE_PROJECT","原厂检查版本不符")
+                meta=dict(object_table_sha256=task["artifacts"][str(table)],object_table_origin="gt_project_audit",
+                          object_table_age_seconds=task.get("cache_age_seconds"),display=task.get("display",{}))
+                native={k:task[k] for k in ("task_id","cache_source","errors","warnings","check","export")}
+                native["check_sha256"]=task["artifacts"][task["check"]]
+            else:
+                table=await store.table(project_id)
+                meta=store.cache_info(project_id)
             rows=records(table)
             if digest(table)!=meta["object_table_sha256"]:
                 raise Problem("OUTPUT_CHANGED","读取时对象缓存变化")
             comments=await all_languages(info) if include_languages else None
-            result=export_manifest(rows,dict(info,**meta),output,languages=comments,reported_addresses=reported_addresses)
+            result=export_manifest(rows,dict(info,**meta),output,languages=comments,reported_addresses=reported_addresses,native=native)
+            if native:
+                result.update(native=native,cache_source=native["cache_source"])
             result.update(meta)
             if comments is not None:
                 result["language_cache_hit"]=comments["language_cache_hit"]
@@ -423,6 +493,17 @@ def register(app, profile):
         if mode in ("clearance","coverage"):
             store.get(project_id)
             return await clearance(project_id,mode,min_gap,screen,baseline,changes_only,offset,limit)
+        if mode=="window_instances":
+            from gt_layers import windows
+            from gt_verification import window_changes
+            rows,info=await source_rows(project_id)
+            result=windows(rows,screen,offset,limit)
+            if baseline:
+                old,other=await source_rows(baseline)
+                if not info or not other or other["series"]!=info["series"]:
+                    raise ValueError("窗口对照需要同系列工程")
+                result["project_delta"]=window_changes(old,rows)
+            return result
         if baseline or changes_only or min_gap is not None:
             raise ValueError("间距与对比参数仅用于 clearance 或 coverage")
         if mode=="native":
@@ -447,10 +528,27 @@ def register(app, profile):
                 language_cache[info["sha256"]]=result
             return dict(result,language_cache_hit=False)
         rows, info = await source_rows(project_id)
+        if mode=="state_inventory":
+            from gt_migration import evidence
+            ev=evidence([x for x in rows if not screen or x["screen"]==screen.upper()])
+            items=[dict(v,kind=k) for k in ("fonts","comments") for v in ev.pop(k)]
+            return dict(**page(items,offset,limit),**ev,scope="导出的各状态和注释引用。未核对完整语言库。")
+        if mode in ("object_inventory","asset_inventory"):
+            from gt_maintenance import inventory
+            return inventory(rows,screen,offset,limit,mode=="asset_inventory")
+        if mode=="visual_inventory":
+            from gt_visual import inventory
+            if not info:
+                raise ValueError("视觉探测请传 project_id")
+            return inventory(rows,info["series"],screen,offset,limit,width,height)
         if mode=="editable":
             if not info or info["series"] not in (2000,3000):
                 raise Problem("UNSUPPORTED","原位属性候选只支持 GTX、GTY")
-            return analysis.editable(rows,info["series"],screen,offset,limit)
+            result=analysis.editable(rows,info["series"],screen,offset,limit)
+            result["objects_in_scope"]=sum(not screen or r["screen"]==screen.upper() for r in rows)
+            if result["objects_in_scope"] and not result.get("total"):
+                result["hint"]="有对象，但本版本没有适配的可编辑属性"
+            return result
         if mode=="inventory":
             addresses = analysis.addresses(rows,screen,offset,limit)
             navigation = analysis.navigation(rows,offset,limit)
@@ -465,31 +563,92 @@ def register(app, profile):
         return analysis.geometry(rows,width,height,mode,offset,limit,screen)
 
     @expose
-    async def gt_preview(project_id: str, screen: str | list[str], resume: bool=False) -> dict[str, object]:
-        """已有修改前后截图请先查写入回执。GTX、GTY。单次隔离生成一个或最多64个 B/W 画面号数组的原厂 PNG，返回目录。EDITOR_START_TIMEOUT 仅在可重试时等待 retry_after_ms 毫秒后按 next_args 显式 resume 一次。"""
+    async def gt_preview(project_id: str, screen: str | list[str], resume: bool=False, asset_hashes: bool=False, native_groups: bool=False) -> dict[str, object]:
+        """native_groups=true 查询适配 GTX/GTY 页局部组合成员和 key。asset_hashes=true 核对位图原生像素与 JPEG 摘要。window_render 列出同批调用窗口区域核对结果。同传 B 与 W 页可返回 window_sizes 截图像素及逻辑尺寸估计。已有修改前后截图请先查写入回执。GTX、GTY。单次隔离生成一个或最多64个 B/W 画面号数组的原厂 PNG，返回目录。EDITOR_START_TIMEOUT 仅在可重试时等待 retry_after_ms 毫秒后按 next_args 显式 resume 一次。"""
         if store.get(project_id)["series"] not in (2000,3000):
             raise Problem("UNSUPPORTED", "原厂截图仅支持 GTX、GTY")
-        return await run(project_id, "gt_design_preview", {"screens":screens(screen)}, resume)
+        result=await run(project_id, "gt_design_preview", {"screens":screens(screen),**({"asset_hashes":True} if asset_hashes else {}),**({"native_groups":True} if native_groups else {})}, resume)
+        if result.get("ok") and any(p.startswith("W-") for p in result.get("screens",[])):
+            from gt_layers import preview_sizes
+            result["window_sizes"]=preview_sizes(result["images"],result.get("display",{}).get("logical_resolution"))
+        return result
 
     @expose
-    async def gt_modify(project_id: str, changes: list[Placement | PropertyChange | PaletteChange | SharedEdit]=Field(min_length=1,max_length=160),
+    async def gt_modify(project_id: str, changes: list[Placement | PropertyChange | PaletteChange | SharedEdit | Drawing | Layer | Maintenance]=Field(min_length=1,max_length=160),
                         width: int=0, height: int=0, resume: bool=False,
+                        protected_images: list[ProtectedImage] | None=Field(None,min_length=1,max_length=128),
                         allow_existing: Annotated[bool, Field(description="仅明确授权后，允许非目标画面完全不变的既有越界与触控重叠。")]=False,
                         shared: bool=False, dry_run: bool=False, in_place: bool=False, allow_unrelated: bool=False, auto_route: bool=False,
-                        previews: Annotated[bool, Field(description="要前后截图时在预检即传 true，正式提交沿用 next_args。适用 GTX 普通属性及 GTX/GTY 布局，返回 before_preview 和 preview。")]=False,
+                        previews: Annotated[bool, Field(description="要前后截图时在预检即传 true，正式提交沿用 next_args。适用 GTX 普通属性、GTY 联动文字及 GTX/GTY 布局，返回 before_preview 和 preview。")]=False,
                         linked_states: Annotated[bool, Field(description="仅 GTY 指定位开关的联动文本属性。GTX 请省略。")]=False) -> dict[str, object]:
-        """GTY 支持基本画面矩形；SW_03 点动位开关须显式 linked_states=true 才能同时修改 ON 与 OFF 字号或文本颜色。GTX 支持布局和属性。需要截图时，矩形及 GTX 普通属性在预检和正式提交均传 previews=true，勿重复请求 gt_preview。阻断可查 check_evidence，禁止自动放行。写后检查 verification 和 delivery_ready，review_required=true 时不可判为通过。属性预检可传 auto_route=true 自动选择执行方式，仅 ready=true 时使用 next_args。配色先传 dry_run=true 批量核验原厂编号及属性，检查 ready、items、blockers。非连续编号禁止粘贴。简单注释文字色、字号、同规格点阵字体、水平对齐、垂直对齐和固定画面切换 Rect_12 的 ON/OFF 图形颜色、边框色可传 in_place=true 原位修改 1 至 32 项，预检也须同参数。allow_unrelated 与 allow_existing 同时为 true 时原位模式还允许目标页其他可核实编号的越界警告。共享注释需 shared=true，单独提交 group、number、field(T1/T2/Color)、old、value，影响全部引用。其他每项传 screen、id、before、after。矩形用 [x,y,宽,高] 并传实际 width、height。颜色另传 field，after 可传六位 RGB、#RRGGBB、RGB(r,g,b) 或三整数数组，before 必须保留对象表原值。用 output_project_id 核验副本。A1 SW_02 位开关支持单项 OFF图形库配色，蓝色和红色互换，ON 须为蓝色。单个 W 窗口按自身尺寸单独提交。单独传 allow_existing=true 仅容许其他画面不变的越界和重叠警告。不可混批。自动建立副本、检查和冷重开。配色失败保留 call_id、stage 和 error_code。写入中断不重放。"""
+        """protected_images 传 gt_preview(asset_hashes=true) 的 screen、rect、kind、sha256，保护图元批次的指定实例。already_satisfied 无需写入。GTX 1.410 独立维护批次用 object_inventory 的 key，可 object.delete、asset.remove、object.copy、object.transform、font.set、appearance.set。整页组合 object.group、object.ungroup、group.move 使用 page_keys，局部组传首成员 key 和其余成员摘要 include。指定 width,height，先 dry_run。GTX 1.410 可用 changes 传 op=screen.background、shape.create、shape.update、asset.import、asset.replace（图元需 seed={screen,rect}，新增可用 stack=back，位图缩放 scale=nearest 或 lanczos），layer.order 需 rect 和 direction=front/back/forward/backward，可混合布局及原位颜色。传实际 width,height。先 dry_run=true，核对 ready、items、blockers 和 check_evidence。获授权后用完整 next_args。截图预检即传 previews=true。矩形用 screen、id、before/after=[x,y,宽,高]，传 width、height。属性另传 field，before 保留原值，颜色 after 支持 #RRGGBB、RGB(r,g,b) 或三整数数组。GTY SW_03 点动位开关联动字号和文本颜色须 linked_states=true。GTX 属性可用 auto_route=true 或 in_place=true，二选一。非连续编号禁止粘贴。单个 W 窗口单独提交。共享注释 shared=true 影响全部引用。禁止自动放行警告。写后看 verification、delivery_ready 和 output_project_id。写入中断不重放。"""
         series=store.get(project_id)["series"]
+        if any(isinstance(c,(Maintenance,Drawing,Layer)) for c in changes) or (any(isinstance(c,Placement) for c in changes) and any(isinstance(c,PropertyChange) for c in changes)):
+            from gt_visual import plan
+            from gt_maintenance import GROUP_OPS
+            gty_groups=series==3000 and changes and all(isinstance(c,Maintenance) and c.op in GROUP_OPS and
+                c.include and c.screen.startswith("B-") for c in changes)
+            if (series!=2000 and not gty_groups) or any((shared,in_place,auto_route,linked_states,allow_unrelated,resume and dry_run)) or not all(isinstance(c,(Maintenance,Drawing,Layer,Placement,PropertyChange)) for c in changes):
+                raise ValueError("GTY 只支持显式基本画面局部组合，GTX 1.410 支持基本画面图元、布局、层序与限定原位属性。")
+            args=dict(changes=[c.model_dump(mode="json",exclude_none=True) for c in changes],
+                      width=width,height=height,previews=previews,allow_existing=allow_existing)
+            if protected_images:
+                args["protected_images"]=[x.model_dump(mode="json") for x in protected_images]
+            if dry_run:
+                rows,info=await source_rows(project_id)
+                imports=[c for c in changes if isinstance(c,Drawing) and c.kind=="bitmap"]
+                if protected_images or imports:
+                    from gt_maintenance import protected_images as verify_assets
+                    from gt_visual import same_bitmap
+                    pages=list(dict.fromkeys([x.screen for x in protected_images or []]+[c.screen for c in imports]))
+                    proof=await run(project_id,"gt_design_preview",dict(screens=screens(pages),asset_hashes=True),False)
+                    if proof.get("state")!="done" or not proof.get("ok"):
+                        return dict(proof,dry_run=True,ready=False)
+                    assets=proof["asset_hashes"]
+                    verify_assets(assets,protected_images or [])
+                    from gt_checks import rect
+                    if any(isinstance(c,Maintenance) and c.op=="asset.remove" and
+                           any(a["key"]==c.key and any(p.screen==a["screen"] and p.rect==tuple(a["rect"]) for p in protected_images or []) for a in assets)
+                           for c in changes):
+                        raise ValueError("保护实例禁止移除")
+                    if imports and len(imports)==len(changes) and width>0 and height>0 and not any(c.stack for c in imports) and len({(c.screen,c.rect) for c in imports})==len(imports) and all(
+                        (c.op=="asset.import" or c.rect==c.seed.rect) and
+                        sum(1 for r in rows if r["screen"]==c.screen and rect(r["fields"])==c.rect)==1 and
+                        any(a["kind"]=="位图" and a["screen"]==c.screen and tuple(a["rect"])==c.rect and
+                            same_bitmap(c,a["sha256"]) for a in assets) for c in imports):
+                        return dict(ok=True,dry_run=True,state="already_satisfied",ready=False,actual_changes=0,
+                                    added_instances=0,source_sha256=info["sha256"],native_verified=True)
+                    for c in imports:
+                        if c.op=="asset.replace" and any(p.screen==c.screen and p.rect==c.seed.rect for p in protected_images or []):
+                            raise ValueError("保护实例禁止替换")
+                shapes,todo,targets=plan(rows,changes,width,height)
+                return dict(ok=True,dry_run=True,ready=True,native_verified=False,
+                            source_sha256=info["sha256"],drawings=len(shapes),moves=len(targets),maintenance=sum(isinstance(c,Maintenance) for c in changes),
+                            layers=sum(isinstance(c,Layer) for c in changes),properties=sum(isinstance(c,PropertyChange) for c in changes),
+                            scope="静态候选。正式执行核对图元来源、原厂画布、检查、冷重开与全部业务字段。",
+                            next_tool="gt_modify",next_args=dict(project_id=project_id,**args))
+            return await run(project_id,"gt_visual_edit",args,resume)
+        if protected_images:raise ValueError("保护摘要仅适用于图元、维护、局部组或混合外观清单")
         if series==3000 and all(isinstance(c,PropertyChange) for c in changes):
             from gt_gty import plan
-            if not linked_states or any((allow_existing,allow_unrelated,shared,width,height,previews)):
-                raise ValueError("GTY 文本属性同时改变 OFF 和 ON，须明确 linked_states=true。单独预览，不允许放行警告")
+            if not linked_states or any((allow_existing,allow_unrelated,shared,width,height,in_place,resume and dry_run)):
+                raise ValueError("GTY 文本属性同时改变 OFF 和 ON，须明确 linked_states=true。可选 previews=true，不允许放行警告或传 in_place")
+            if not 1<=len(changes)<=32 or len({(c.screen,c.id,c.field) for c in changes})!=len(changes):
+                raise ValueError("GTY 联动文字需要 1 至 32 项不重复属性")
+            if previews and dry_run:
+                pages=list(dict.fromkeys(c.screen for c in changes))
+                original=await run(project_id,"gt_design_preview",dict(screens=pages),False)
+                if original.get("state")!="done" or not original.get("ok"):
+                    return dict(original,dry_run=True,ready=False)
             rows,_=await source_rows(project_id)
             targets=plan(rows,changes)
             args=dict(changes=[c.model_dump(mode="json") for c in changes])
+            if previews:
+                args["previews"]=True
             if dry_run:
                 return dict(ok=True,ready=True,dry_run=True,requested=len(changes),objects=len(targets),
-                            states=["OFF","ON"],native_verified=False,
+                            **(dict(before_preview_task=original["task_id"],preview_ms={"before":original.get("preview_ms",{}).get("after")}) if previews else {}),
+                            states=["OFF","ON"],native_verified=False,preview_plan=preview_plan(changes,previews),
                             scope="静态候选。正式写入仍须验证原厂属性框、零警告及冷重开。",
                             next_tool="gt_modify",next_args=dict(project_id=project_id,linked_states=True,**args))
             return await run(project_id,"gt_gty_patch",args,resume)
@@ -512,7 +671,6 @@ def register(app, profile):
                 raise ValueError("auto_route 仅用于属性清单，勿同时传 in_place")
             in_place=choose_route(changes)
         if all(isinstance(c, (PropertyChange, PaletteChange)) for c in changes):
-            from gt_validation import patch_rejection
             rejected = patch_rejection(changes, in_place=in_place, dry_run=dry_run,
                                        allow_existing=allow_existing, allow_unrelated=allow_unrelated,
                                        previews=previews, managed_output=True)
@@ -576,7 +734,13 @@ def register(app, profile):
         return await run(project_id, "gt_gtx_patch", args, resume)
 
     @expose
-    async def gt_task(task_id: str, cancel: bool=False) -> dict[str, object]:
-        """凭 task_id 查询组合操作进度或结果。cancel=true 请求取消正在执行的任务，随后复查最终状态。"""
+    async def gt_task(task_id: str, cancel: bool=False, export_to: str="") -> dict[str, object]:
+        """凭 task_id 查询进度或结果。export_to 指向新目录，导出已完成任务全部证据，不与取消同用。cancel=true 请求取消正在执行的任务，随后复查最终状态。"""
         started=time.perf_counter()
-        return provenance(store.task(task_id, cancel),started,lookup=True)
+        if export_to and cancel:
+            raise ValueError("导出与取消不能同时使用")
+        task=store.task(task_id,cancel)
+        if export_to:
+            from gt_bundle import export_task
+            task.update(export_task(store,task_id,task,export_to))
+        return provenance(task,started,lookup=True)

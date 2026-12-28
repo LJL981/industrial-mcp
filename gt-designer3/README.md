@@ -1,26 +1,60 @@
-# 三菱 GT Designer3 MCP 0.9.30 | Mitsubishi GOT Engineering Tools
+# 三菱 GT Designer3 MCP 0.9.87 | Mitsubishi GOT Engineering Tools
 
-[操作说明](MANUAL-0.9.30.md) · [版本记录](V0.9.30-PLAN.md) · [盲测指南](BLIND-TEST.md)
+[操作说明](MANUAL-0.9.87.md) · [版本记录](V0.9.87-PLAN.md) · [下一阶段计划](V0.9.87-PLAN.md#roadmap) · [盲测指南](BLIND-TEST.md)
 
-[![版本](https://img.shields.io/badge/version-0.9.30-176B87)](V0.9.30-PLAN.md) ![Windows](https://img.shields.io/badge/Windows-x64-0078D4) ![Python](https://img.shields.io/badge/Python-3.12-3776AB)
+[![版本](https://img.shields.io/badge/version-0.9.87-176B87)](V0.9.87-PLAN.md) ![Windows](https://img.shields.io/badge/Windows-x64-0078D4) ![Python](https://img.shields.io/badge/Python-3.12-3776AB)
 
 本地 stdio 服务通过磁盘工程和隔离副本读取、修改并核验三菱 GOT 工程。以 GOT2000 和 GOT3000 为主，保留 GOT1000 查询。未保存的前台内容不在磁盘快照中。
 
 The local stdio server inspects saved GOT projects and applies explicit changes to isolated copies. It returns native checks, screenshots and verifiable differences. The caller chooses the design and authorizes each change.
 
-[快速开始](#快速开始) · [完整清单与独立复核](#完整清单与独立复核) · [安装和切换](#安装和切换) · [原位属性和布局](#v0930-原位属性和布局) · [职责范围](#本版职责和迁移)
+[快速开始](#快速开始) · [完整清单与独立复核](#完整清单与独立复核) · [安装和切换](#安装和切换) · [原位属性和布局](#v0940-原位属性和布局) · [职责范围](#本版职责和迁移)
 
-[V0.9.27 稳定基线](https://github.com/LJL981/industrial-mcp/tree/gt-designer3-v0.9.27/gt-designer3) · [V0.9.30 使用说明](MANUAL-0.9.30.md) · [本机测试范围](V0.9.30-PLAN.md)
+[V0.9.30 稳定基线](https://github.com/LJL981/industrial-mcp/tree/gt-designer3-v0.9.30/gt-designer3) · [V0.9.87 使用说明](MANUAL-0.9.87.md) · [本机测试范围](V0.9.87-PLAN.md)
+
+
+## 0.9.87 工程构建与复核候选版
+
+新增多列共享注释、简单注释显示、六种动作、OFF 条件、安全等级、静态画面调用、窗口尺寸和原生位图导入。新建每页最多 128 项，合计最多 160 项。用 `gt_check(mode="communication")` 读取保存的通信配置。图元维护可传 `protected_images`。详见[操作说明](MANUAL-0.9.87.md)。
+
+新建先看预检，再看 `native_passed`、`plan_matched`、`evidence_complete` 和 `delivery_ready`。GTY 当前只能证明字族，要求轮廓时列为待复核。完整通信、仿真、联网和现场运行须独立验证。
+
+## 0.9.80 第四阶段历史记录
+
+`gt_build` 支持 GTX W 和 GTY WX、X、FH 从空白新建。明确指定 `plan.mode="convert"` 可用原厂向导从 GTX 生成 GTY 评审副本。位开关可分别指定动作地址、灯反馈、显示位和操作允许位。先核对 `gt_status.build_capabilities`、预检结果和源摘要。
+
+GTY 可核对调用窗口截图、图片摘要和局部原生组合。用 `gt_check(mode="state_inventory")` 核对各状态字体及注释引用。GTY 仅有字族时无法确认轮廓。跨系列转换、完整语言库与通信参数的边界见[新手册](MANUAL-0.9.87.md)。
+
+## 0.9.70 第三阶段历史记录
+
+GTX 1.410 通过 `gt_check` 查询 object_inventory 和 asset_inventory，通过 `gt_modify` 在独立副本中按对象摘要维护图元、原生组合、轮廓字体和外观。可用 `gt_preview(asset_hashes=true)` 核对原生图片摘要。各模式沿用原有工具数量。详见 [维护手册](MANUAL-0.9.70.md) 与 [验收范围](V0.9.70-PLAN.md)。
+
+GOT3000 1.411 在 WX 工程实测中发现无活动画面时冷开超时、缩略图提示阻断保存、截图漏绘调用窗口。当时 `gt_build` 的 GOT3000 新建范围仅为 FH 1920×1080。跨系列转换仍需原厂向导，参见[压力测试复盘及后续计划](V0.9.70-PLAN.md#roadmap)。
+
+## 0.9.60 第二阶段本地候选
+
+所有模式新增 `gt_build`。调用方指定系列、机型、尺寸、字体、PLC 类型与页面清单。服务在隔离桌面启动原厂新建流程，保存后重新打开并核对对象和状态。无需源文件，不能覆盖现有目录。见 [构建参数和限制](MANUAL-0.9.60.md) 及 [分系列验证范围](V0.9.60-PLAN.md)。
+
+## 0.9.50 第一阶段候选
+
+GTX 1.410 支持同工程原生装饰图元调序、位图替换与缩放、显式置底、多画面图元与布局、有限原位属性合并。先用 gt_check(mode="visual_inventory") 核对来源，gt_modify(dry_run=true) 预检。共享窗口使用 gt_check(mode="window_instances")，gt_preview 同传 B 页和 W 页测量显示尺寸。未支持原厂对象锁定、任意图形库切换及 GTY 新增绘图。详见 [操作说明](MANUAL-0.9.50.md) 与 [第二阶段计划](V0.9.60-PLAN.md)。
+
+V0.9.30 是 WorkBuddy 完整盲测稳定基线。V0.9.50 是本地候选版，需单独验收。
+
+- `gt_check` 传 `{"project_id":"P…","mode":"manifest","include_native":true,"include_languages":true}` 可同时导出 GTX 清单、共享注释、原厂对象和检查表。GTY 省略 include_languages。用 native.cache_source 区分历史回执和新执行，强制新检查另加 refresh=true。输出须为新目录，父目录可自动创建。原厂 CSV 按 files 的 encoding 解码，规范表为 UTF-8 BOM。
+- GTY 联动文本在预检传 `linked_states=true, previews=true`，正式提交沿用 next_args。原图任务可复用，编辑与截图使用不同隔离环境。核验时 `plan_status=mismatch` 表示联动目标回读与预期不符，逐项看 mismatches 的 state、expected、actual。结构变化和未计划改动仍严格拒绝。
+- `gt_task` 传 `{"task_id":"T…","export_to":"D:\\HMI\\Evidence01"}` 将已完成任务复制到新目录，不能和 cancel 同用。核对 bundle_sha256 和 bundle.json 的相对路径、SHA-256。原始回执可能包含本地绝对路径，工程、图片和报告均可能敏感，按授权保存。证据完整不代表工程通过验收。
+- `gt_status(timings=true)` 返回 timing_file 和 timing_sha256。service_ms 计算至响应裁剪前，preview_ms 是截图阶段子项，复用时勿重复计费。快照不含当前调用，进程重启后不能跨会话差分。启动超时若有 startup_stats，可查 elapsed_ms、polls 和 startup_wait，不自动重放写入。
 
 ## 快速开始
 
 把完整 Windows 离线包解压到新目录。安装 WorkBuddy 配置时执行 `Install.cmd --client workbuddy --profile full`。升级可用 `Install.cmd --from "D:\旧安装目录" --client workbuddy`。安装器只生成配置，保留现有客户端条目。备份后合并 `profiles/client-workbuddy.mcp.json` 的 gt_designer3 节点，重连后由客户端直接调用 gt_status 核对版本。
 
 - 写入后检查 `verification`、`review_count` 和 `delivery_ready`。旧任务如有未决窗口尺寸亦需复核。只有 verified 且 delivery_ready=true 才完成对应范围的工程核验。仿真、联锁及现场安全另行确认。
-- GTY/GTX 布局和 GTX 普通属性传 `previews=true` 可合并原厂前后 PNG、对象表、检查和 differences.json。GTY SW_03 点动位开关的字号、文本颜色需明确同意 ON/OFF 联动并传 `linked_states=true`。
+- GTY/GTX 布局、GTY 联动文字和 GTX 普通属性传 `previews=true` 可合并原厂前后 PNG、对象表、检查和 differences.json。GTY SW_03 点动位开关的字号、文本颜色需明确同意 ON/OFF 联动并传 `linked_states=true`。
 - `match_status=ambiguous` 时明确目标。长响应按 next_offset 续读或从 result_file 获取本次请求明细。启动超时仅在 retryable=true 时按提示恢复，禁止重放结果未知的写入。
 
-配色前先向 gt_modify 或 gt_gtx_patch 传 dry_run=true 和显式配色清单，不传输出路径。只有 ready=true 才考虑正式提交。详见 [操作说明](MANUAL-0.9.30.md) 和 [原预检规则](V0.9.1-PLAN.md)。
+配色前先向 gt_modify 或 gt_gtx_patch 传 dry_run=true 和显式配色清单，不传输出路径。只有 ready=true 才考虑正式提交。详见 [操作说明](MANUAL-0.9.40.md) 和 [原预检规则](V0.9.1-PLAN.md)。
 
 | 新版任务 | 推荐入口 |
 |---|---|
@@ -38,9 +72,9 @@ The local stdio server inspects saved GOT projects and applies explicit changes 
 | 共享注释批量修改与比较 | gt_modify 显式 shared=true，gt_compare 显式 languages=true |
 | 带历史警告的配色 | 默认拒绝，allow_existing 的适用条件见操作说明 |
 
-Windows x64，CPython 3.12 x64，MCP stdio。使用原厂功能需有匹配的 GT Designer3 安装。工程只读查询与副本编辑共用同一套后台执行核心。参见 [版本计划与验证范围](V0.9.30-PLAN.md)。
+Windows x64，CPython 3.12 x64，MCP stdio。使用原厂功能需有匹配的 GT Designer3 安装。工程只读查询与副本编辑共用同一套后台执行核心。参见 [版本计划与验证范围](V0.9.40-PLAN.md)。
 
-## V0.9.30 调用要点
+## V0.9.40 调用要点
 
 | 要核对的内容 | 操作与判定 |
 |---|---|
@@ -72,7 +106,7 @@ Windows x64，CPython 3.12 x64，MCP stdio。使用原厂功能需有匹配的 G
 
 修复 CSV 长路径回读截断。gt_gtx_patch 与 gt_modify 的配色后台任务提供调用编号和阶段计时。即使 MCP 请求正常返回也要检查 ok。失败时保留 call_id、stage 和 error_code，按 hint 处理，避免更换入口重复写入。[历史适配范围](V0.8.3-PLAN.md)。
 
-使用完整离线包升级，解压到新的可写目录后执行 `.\Upgrade.ps1 -From 'D:\原安装目录'`。按生成的配置切换客户端，重连后用 gt_status 验证 0.9.30。无需给其他智能体提供客户工程或测试脚本。
+使用完整离线包升级，解压到新的可写目录后执行 `.\Upgrade.ps1 -From 'D:\原安装目录'`。按生成的配置切换客户端，重连后用 gt_status 验证 0.9.87。无需给其他智能体提供客户工程或测试脚本。
 
 ### 型号与分辨率
 
@@ -119,7 +153,7 @@ gt_check 原厂检查和 gt_project_audit 的 display 返回可读取的原厂�
 - 一键自检可用安装目录的 .\.venv\Scripts\python.exe -B -X utf8 selftest.py。检查 stdio、注册、错误处理、脱敏和离线查址。原厂编辑器版本见 installed；没有原厂编辑器时离线自检仍可能通过。
 - 并行升级时将新版解压到新的可写目录，执行 .\Upgrade.ps1 -From 'D:\GT旧版'。仅迁移已保存的模式并生成新示例，不覆盖旧安装或脚本。此前无模式配置时默认生成 Full。客户端切换到新示例后重连并核对版本。回退时切回旧条目。
 - 卸载前断开该安装的所有客户端，移除对应服务条目，执行 .\Uninstall.ps1 -WhatIf 预览，执行 .\Uninstall.ps1 回收由安装器创建的独立 .venv。保留配置、源码、缓存、诊断与工程成果。不要把个人资料或工程放入 .venv。
-- [跨智能体盲测清单](BLIND-TEST.md) 包含 V0.9.30 的 WorkBuddy 增量题与评分表。上一轮 V0.9.27 的盲测结果不计入本版。新版实测与待测范围见 [版本记录](V0.9.30-PLAN.md)。
+- [跨智能体盲测清单](BLIND-TEST.md) 包含 V0.9.40 的 WorkBuddy 增量题与评分表。上一轮 V0.9.30 的盲测结果不计入本版。新版实测与待测范围见 [版本记录](V0.9.40-PLAN.md)。
 
 ## 安装和切换
 
@@ -135,9 +169,9 @@ gt_check 原厂检查和 gt_project_audit 的 display 返回可读取的原厂�
 
 | 模式 | 工具数 | 使用范围 |
 |---|---:|---|
-| Lite | 10 | 最小查询和受限的组合操作 |
-| Standard | 26 | 新增下列六个分析入口。 增加工程查找、连接、样例、原厂检查导出、系列编辑和编号核对 |
-| Full | 52 | 保留原有 46 个工具，并提供六个分析入口 |
+| Lite | 11 | 最小查询和受限的组合操作 |
+| Standard | 27 | 新增下列六个分析入口。 增加工程查找、连接、样例、原厂检查导出、系列编辑和编号核对 |
+| Full | 53 | 包含从零构建等 47 个工具，并提供六个分析入口 |
 
 直接运行 `python server.py` 默认 Full，兼容旧启动命令。优先级为显式 `--profile lite` 等参数、`--client cherry` 对应的本地模式文件、Auto。首次安装默认生成 Auto 配置。Auto 读取客户端传入的 GT_MCP_CAPABILITY，small 选 Lite，large 选 Full，未提供或未知选 Standard。默认安装会探测常见客户端目录并为找到的客户端生成示例，不凭客户端名猜测模型，不读取密钥，不访问模型 API。客户端标识限英文字母、数字、下划线及连字符。精简模式只缩小工具清单，不能作为权限隔离。
 
@@ -193,7 +227,7 @@ MCP 负责读取工程、执行明确的编辑指令、隔离原厂软件、检�
 
 ## 按明确属性写入 GTX 副本
 
-简单注释可参见 [V0.9.30 原位属性和布局](#v0930-原位属性和布局)，适合内部编号不连续的画面。以下示例采用默认组粘贴模式。
+简单注释可参见 [V0.9.40 原位属性和布局](#v0940-原位属性和布局)，适合内部编号不连续的画面。以下示例采用默认组粘贴模式。
 
 先用 `gt_project_audit` 获取保存版工程的 `source_sha256` 及原厂对象表。以下为 `gt_gtx_patch` 的参数示例，编号、原值和源文件摘要须与实际工程一致。输出使用一个不存在的无扩展名目录。
 
@@ -410,7 +444,7 @@ codex mcp add gt_designer3 -- "$PWD\.venv\Scripts\python.exe" -X utf8 "$PWD\serv
 
 注册路径为绝对路径。移动目录或更换 Python 后需重建环境并更新注册。移除注册使用 codex mcp remove gt_designer3。
 
-### V0.9.30 原位属性和布局
+### V0.9.40 原位属性和布局
 
 先调用 `gt_status` 核对版本，使用 `gt_project_info(path)` 获取已保存工程的 `project_id`。写入只针对隔离副本，交付前须核实验证状态。操作参数由调用方提供，不推断风格和业务意图。
 

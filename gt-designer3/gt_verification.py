@@ -6,7 +6,7 @@ from collections import Counter
 from gt_checks import require, rect
 from gt_identity import verify_layout
 
-WRITES = frozenset(("gt_gtx_patch","gt_gtx_batch_layout","gt_gtx_edit","gt_gty_patch",
+WRITES = frozenset(("gt_visual_edit","gt_gtx_patch","gt_gtx_batch_layout","gt_gtx_edit","gt_gty_patch",
                     "gt_modify", "gt_gtx_layout", "gt_gtx_duplicate", "gt_gtx_new_screen",
                     "gt_gtx_momentary", "gt_project_layout","gt_project_new_screen",
                     "gt_project_momentary","gt_project_duplicate"))

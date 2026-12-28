@@ -21,18 +21,33 @@ def _destination(output):
         path = Path(output)
         require(path.name and path.name != ".." and not path.is_reserved()
                 and not path.name.endswith((".", " ")) and ":" not in path.name, "请指定新的本地目录名")
+        require(".." not in path.parts,"输出路径不能包含上级跳转")
         dest = path.absolute()
     else:
         dest = Store().root / "manifests" / uuid4().hex
     require(not dest.drive.startswith("\\\\") and ".." not in dest.parts, "请提供本地目录，不能包含上级跳转")
     for part in reversed(dest.parents):
         require(not part.is_symlink() and not part.is_junction(), "输出路径不能包含链接")
-    if not output:
-        dest.parent.mkdir(parents=True, exist_ok=True)
-    require(dest.parent.is_dir(), "请指定已存在的父目录")
+        if part.name:
+            require(not part.is_reserved() and not part.name.endswith((".", " ")) and ":" not in part.name,
+                    "父目录名称无效")
+            require(not part.exists() or part.is_dir(),"父路径不是目录")
+    dest.parent.mkdir(parents=True, exist_ok=True)
     if os.path.lexists(dest):
         raise Problem("OUTPUT_EXISTS", "输出已存在，请指定新的目录名")
     return dest
+
+
+def csv_encoding(path):
+    raw=Path(path).read_bytes()
+    if raw.startswith((b"\xff\xfe",b"\xfe\xff")):
+        return "utf-16"
+    try:
+        raw.decode("utf-8-sig")
+        return "utf-8-sig" if raw.startswith(b"\xef\xbb\xbf") else "utf-8"
+    except UnicodeDecodeError:
+        raw.decode("gb18030")
+        return "gb18030"
 
 
 def _cell(value):
@@ -54,7 +69,7 @@ def _csv(path, header, rows, expected):
             writer.writerow(map(_cell, line))
             count += 1
     require(count == expected, f"{path.name} 导出行数不符")
-    return dict(rows=count, sha256=digest(path))
+    return dict(rows=count, sha256=digest(path), encoding="utf-8-sig")
 
 
 def _json(path, data):
@@ -177,7 +192,7 @@ def _write_tables(folder, data, counts):
     return files
 
 
-def export_manifest(rows, info, output="", *, languages=None, reported_addresses=None):
+def export_manifest(rows, info, output="", *, languages=None, reported_addresses=None, native=None):
     """Publish a new local directory only after validating counts, file hashes and source version."""
     def check_source():
         path = Path(info["path"])
@@ -191,6 +206,16 @@ def export_manifest(rows, info, output="", *, languages=None, reported_addresses
         stage = Path(temp) / "data"
         stage.mkdir()
         files = _write_tables(stage, data, manifest["counts"])
+        if native:
+            from shutil import copyfile
+            for key,name,expected in (("check","native_check.csv",native["check_sha256"]),
+                                      ("export","native_objects.csv",info["object_table_sha256"])):
+                copyfile(native[key],stage/name)
+                if digest(stage/name)!=expected:
+                    raise Problem("OUTPUT_CHANGED","原厂证据发生变化")
+                files[name]=dict(sha256=expected,encoding=csv_encoding(stage/name))
+            manifest["native"]=dict(native,check="native_check.csv",export="native_objects.csv")
+            manifest["scope"][-1]="含原厂检查，未仿真。规范化 CSV 为 UTF-8 BOM，原值见 details.json。"
         sha = _json(stage / "manifest.json", dict(manifest, files=files))
         require(all(digest(stage / k) == v["sha256"] for k, v in files.items()), "导出文件校验失败")
         check_source()

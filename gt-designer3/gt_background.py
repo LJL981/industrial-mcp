@@ -22,14 +22,14 @@ import win32job as job
 import win32process as proc
 import win32service as ws
 
-VERSION = '0.9.30'
+VERSION = '0.9.87'
 HERE = Path(__file__).resolve()
 TIMEOUT = 180
 JOB_LOCK = r'Local\GTDesigner3_MCP_061'
 # Desktop workers cannot write or read the interactive station's clipboard.
 # Clipboard transfers and COM (which creates its own nested job) need a private station.
-STATION_TASKS = frozenset({'gt_gtx_comments','gt_gtx_compare','gt_gtx_edit','gt_gtx_duplicate',
-                           'gt_gtx_batch_layout','gt_gtx_patch','gt_design_preview'})
+STATION_TASKS = frozenset({'gt_convert','gt_gtx_comments','gt_gtx_compare','gt_gtx_edit','gt_gtx_duplicate',
+                           'gt_gtx_batch_layout','gt_gtx_patch','gt_design_preview','gt_visual_edit'})
 UI_LIMITS = (job.JOB_OBJECT_UILIMIT_READCLIPBOARD | job.JOB_OBJECT_UILIMIT_WRITECLIPBOARD |
              job.JOB_OBJECT_UILIMIT_DESKTOP)
 
@@ -44,7 +44,8 @@ class EditorStartTimeout(TimeoutError):
 
     waits = frozenset(("file_owner", "main_window", "project_title", "window_enabled", "active_page"))
 
-    def __init__(self, phase, wait=None):
+    def __init__(self, phase, wait=None, elapsed_ms=None, polls=None):
+        self.startup_stats={k:v for k,v in dict(elapsed_ms=elapsed_ms,polls=polls).items() if type(v) is int and v>=0}
         self.editor_start_phase = phase
         self.startup_wait = wait if phase == "window" and wait in self.waits else None
         super().__init__(f"隔离编辑器启动超时，未等到{self.phases[phase]}就绪")
@@ -71,13 +72,31 @@ def _protected_desktop(tag):
         handle.Close()
 
 
+def non_input_desktop():
+    desktop=ws.GetThreadDesktop(api.GetCurrentThreadId())
+    active=ctypes.c_int()
+    length=ctypes.c_ulong()
+    if not ctypes.windll.user32.GetUserObjectInformationW(ctypes.c_void_p(int(desktop)),
+            6,ctypes.byref(active),ctypes.sizeof(active),ctypes.byref(length)):
+        raise RuntimeError("无法确认桌面输入状态")
+    if active.value:
+        raise RuntimeError("隔离桌面正在接收交互输入，已停止")
+    return True
+
+
+def session_state():
+    import win32ts
+    return tuple(win32ts.WTSQuerySessionInformation(None,win32ts.WTS_CURRENT_SESSION,k)
+                 for k in (win32ts.WTSConnectState,win32ts.WTSClientProtocolType))
+
+
 def require_private(clipboard=False):
     station, desktop = location()
     tag = os.environ.get('GT_MCP_STATION','')
     if tag.startswith('GTMCP_'):
         if (station,desktop)==(tag,'Work'):
             return
-        if not clipboard and desktop==tag and _protected_desktop(tag):
+        if not clipboard and desktop==tag and _protected_desktop(tag) and non_input_desktop():
             return
     raise RuntimeError('隔离环境不匹配，已阻止访问用户桌面')
 
@@ -131,15 +150,38 @@ def _worker(folder, tag):
         from pydantic import validate_call
         from server import _handlers
         call = json.loads((folder/'in.json').read_text('utf8'))
-        if call['tool']=='gt_gty_patch':
-            from gt_gty import apply as action
+        if call.get("asset_check"):
+            from gt_native87 import read_build_assets as action
+        elif call['tool']=='gt_build':
+            from gt_builder import build as action
+        elif call['tool']=='gt_network_read':
+            from gt_native87 import inspect_network as action
+        elif call['tool']=='gt_convert':
+            from gt_migration import convert as action
+        elif call['tool']=='gt_visual_edit':
+            from gt_visual import apply as action
+        elif call['tool']=='gt_gty_patch':
+            if call.get("capture"):
+                from gt_gty import capture_candidate as action
+            else:
+                from gt_gty import apply as action
         else:
             action = _handlers[call['tool']]
-        if call.get("editing") and call["tool"]=="gt_gtx_patch":
-            from gt_inplace import edit as action
+        if call.get("editing") and call["tool"] in ("gt_gtx_patch","gt_visual_edit"):
+            if call["tool"]=="gt_visual_edit" and "width" in call["params"]:
+                from gt_maintenance import edit as action
+            else:
+                from gt_inplace import edit as action
         else:
-            require_private(clipboard=call['tool'] in STATION_TASKS)
+            require_private(clipboard=call['tool'] in STATION_TASKS or call.get('capture',False))
+        station,desktop=location()
+        before=session_state()
         result = validate_call(action)(**call['params'])
+        require_private()
+        if (station,desktop)!=location() or before!=session_state():
+            raise RuntimeError('隔离会话发生变化，未发布输出')
+        result["isolation"]=dict(station=station,desktop=desktop,session_state=before[0],
+                protocol=before[1],non_interactive=True,foreground_fallback=False)
         (folder/'out.json').write_text(json.dumps({'result':result},ensure_ascii=False),encoding='utf8')
     finally:
         win32gui.DestroyWindow(anchor)
@@ -355,15 +397,15 @@ async def _execute(tool, params, timeout, progress, cancelled, trace):
     params = dict(params)
     if timeout is None:
         timeout = TIMEOUT
-        if tool=='gt_gtx_batch_layout':
-            timeout += 10+2*min(len(params.get('changes',[])),160)
+        if tool in ('gt_gtx_batch_layout','gt_visual_edit'):
+            timeout += 10+(6 if tool=="gt_visual_edit" else 2)*min(len(params.get('changes',[])),160)
             if params.get("previews"):
                 timeout += 6*min(len(params.get("changes",[])),64)
         if tool in ('gt_gtx_patch','gt_gty_patch'):
             timeout += 6*min(len(params.get("changes",[])),64)
         if tool=='gt_design_preview':
             timeout += 6*min(len(params.get('screens') or []) or 64,64)
-    if tool != 'gt_gtx_compare':
+    if tool not in ('gt_gtx_compare','gt_build'):
         params['path'] = active_gt.resolve(params.get('path',''),params.get('pid',0))
         params['pid'] = 0
     if tool in ('gt_project_audit','gt_project_export','gt_gtx_export') and not params.get('output'):
@@ -416,13 +458,21 @@ async def _execute(tool, params, timeout, progress, cancelled, trace):
             params['output'] = str(temporary)
         if trace:
             stack.enter_context(_observe(folder, trace))
-        async def dispatch(folder, private_station, params, *, editing=False):
-            payload = to_jsonable_python(dict(tool=tool,params=params,editing=editing))
+        async def dispatch(folder, private_station, params, *, editing=False, capture=False, asset_check=False):
+            payload = to_jsonable_python(dict(tool=tool,params=params,editing=editing,capture=capture,asset_check=asset_check))
             (folder/'in.json').write_text(json.dumps(payload,ensure_ascii=False),encoding='utf8')
             try:
+                baseline=session_state()
+                if not private_station and baseline[0]!=0:
+                    raise RuntimeError('用户会话处于非活动状态，拒绝启动受保护桌面')
                 with _job(folder,private_station) as process:
                     last_update = None
+                    next_check = 0
                     while event.WaitForSingleObject(process,0)==wc.WAIT_TIMEOUT:
+                        if time.monotonic()>=next_check:
+                            if baseline!=session_state():
+                                raise RuntimeError("会话状态或远程协议发生变化，已停止且不发布")
+                            next_check=time.monotonic()+.25
                         if cancelled and cancelled():
                             raise InterruptedError('已取消隔离任务，未发布输出')
                         if time.monotonic()-start >= timeout:
@@ -443,13 +493,35 @@ async def _execute(tool, params, timeout, progress, cancelled, trace):
             response = json.loads((folder/'out.json').read_text('utf8'))
             if 'error' in response:
                 if response.get('editor_start_phase') in EditorStartTimeout.phases:
-                    raise EditorStartTimeout(response['editor_start_phase'], response.get('startup_wait'))
+                    raise EditorStartTimeout(response['editor_start_phase'], response.get('startup_wait'), **response.get('startup_stats',{}))
                 if response.get('timeout'):
                     raise TimeoutError(response['error'])
                 raise RuntimeError(response['error'])
+            if response["result"].get("isolation"):
+                response["result"]["isolation"]["job_drained"]=True
             return response['result']
 
         inplace = tool=="gt_gtx_patch" and params.get("in_place") and not params.get("dry_run")
+        if tool=="gt_visual_edit":
+            from gt_patch_native import PropertyChange
+            from gt_visual import Drawing, Maintenance
+            from gt_batch import Placement
+            from gt_layers import Layer
+            from pydantic import TypeAdapter
+            batch=TypeAdapter(list[Maintenance|Drawing|Layer|Placement|PropertyChange]).validate_python(params["changes"])
+            props=[c for c in batch if isinstance(c,PropertyChange)]
+            from gt_maintenance import STYLE
+            style=[c for c in batch if isinstance(c,Maintenance) and c.op in STYLE]
+            if style and len(style)!=len(batch):
+                raise ValueError("外观与结构操作分批")
+            if props or style:
+                edit_dir=folder/"edit"
+                edit_dir.mkdir()
+                args={k:params[k] for k in ("path","expected_sha256","allow_existing") if k in params}
+                if style:
+                    args.update(width=params["width"],height=params["height"])
+                edited=await dispatch(edit_dir,False,dict(args,changes=props or style),editing=True)
+                (folder/"candidate.json").write_text(json.dumps(edited),"utf8")
         if inplace:
             from gt_inplace import validate
             validate(changes)
@@ -468,7 +540,37 @@ async def _execute(tool, params, timeout, progress, cancelled, trace):
             (folder/"candidate.json").write_text(json.dumps(edited),"utf8")
         if cancelled and cancelled():
             raise InterruptedError("已取消隔离任务，未发布输出")
+        paired_gty = tool=="gt_gty_patch" and params.get("previews")
+        if paired_gty:
+            baseline=params.pop("_baseline")
+            params.pop("previews")
         result = await dispatch(folder,private_station,params)
+        if tool=="gt_build" and any(x["field"]=="native_bitmap_digest" for x in result["unresolved"]):
+            from gt_acceptance import confirm_assets
+            checks=folder/"bitmaps"
+            checks.mkdir()
+            native=await dispatch(checks,True,dict(path=str(temporary/result["project"]),expected_sha256=result["sha256"],
+                                  table=str(temporary/"objects.csv")),asset_check=True)
+            confirm_assets(result,native["assets"])
+            result["asset_isolation"]=native["isolation"]
+        if paired_gty:
+            params["previews"]=True
+            if baseline["source_sha256"]!=result["source_sha256"] or baseline["display"]!=result["display"]:
+                raise ValueError("原图版本或显示信息不匹配")
+            before=temporary/"before_preview"
+            before.mkdir()
+            for page,item in baseline["images"].items():
+                raw=Path(item["path"]).read_bytes()
+                if digest(raw)!=item["sha256"]:
+                    raise ValueError("原图在修改期间变化")
+                (before/(page+".png")).write_bytes(raw)
+            images=folder/"images"
+            images.mkdir()
+            timing=await dispatch(images,True,dict(path=str(temporary/result["project"]),
+                expected_sha256=result["sha256"],output=str(temporary/"preview"),
+                pages=list(baseline["images"]),display=result["display"]),capture=True)
+            result.update(preview_execution="private_window_station",preview_steps=timing["steps"],
+                          before_preview_task=baseline["task_id"])
         if tool=="gt_gtx_patch" and params.get("in_place") and params.get("dry_run"):
             from gt_prepared import remember, TTL
             try:
@@ -486,7 +588,18 @@ async def _execute(tool, params, timeout, progress, cancelled, trace):
             _publish_blocked_check(folder, result, params, trace["call_id"])
         if final:
             expected = result.get('source_sha256') or result.get('sha256')
-            if expected and digest(Path(params['path']).read_bytes()) != expected:
+            if tool=="gt_build":
+                target=temporary/result["project"]
+                if (not result.get("cold_reopen") or target.parent!=temporary or target.is_symlink()
+                        or not target.is_file() or digest(target.read_bytes())!=expected):
+                    raise ValueError("新工程证据不匹配")
+            elif tool=="gt_convert":
+                candidate=temporary/"project.GTY"
+                if (not result.get("cold_reopen") or result["project"]!="project.GTY"
+                        or candidate.is_symlink() or digest(candidate.read_bytes())!=result.get("sha256")
+                        or digest(Path(params['path']).read_bytes())!=expected):
+                    raise ValueError("跨系列工程版本不匹配")
+            elif expected and digest(Path(params['path']).read_bytes()) != expected:
                 raise RuntimeError('发布前源工程已变化，未输出')
             from gt_verification import WRITES, status
             if tool in WRITES:
@@ -496,13 +609,17 @@ async def _execute(tool, params, timeout, progress, cancelled, trace):
                         or digest(project.read_bytes())!=result.get("sha256")):
                     raise ValueError("发布前副本文件或版本不匹配，未输出")
                 result.update(status(result),source_unchanged=True)
-                if temporary.is_dir() and result.get("project"):
+                if temporary.is_dir() and result.get("project") and tool!="gt_visual_edit":
                     from gt_verification import evidence
                     evidence(temporary,result,params.get("changes",[]), previews=params.get("previews",False))
+            if tool in ("gt_build","gt_convert") and (temporary/"receipt.json").is_file():
+                receipt=temporary/"receipt.json"
+                original=json.loads(receipt.read_bytes())
+                receipt.write_text(json.dumps(dict(original,**result),ensure_ascii=False,indent=2),"utf8")
             _publish(result,temporary,final)
-            if tool in WRITES:
+            if tool in WRITES or tool in ('gt_build','gt_convert'):
                 register_output(result, final)
-        if final and tool in ("gt_project_audit","gt_design_preview","gt_gtx_patch","gt_gtx_batch_layout","gt_gty_patch") and result.get("display"):
+        if final and tool in ("gt_project_audit","gt_design_preview","gt_gtx_patch","gt_gtx_batch_layout","gt_gty_patch","gt_visual_edit") and result.get("display"):
             # Reuse the exact object table from this isolated operation, including the cold-reopened copy.
             from gt_context import Store
             from contextlib import suppress
@@ -527,7 +644,8 @@ async def _execute(tool, params, timeout, progress, cancelled, trace):
                         result["object_cache_seeded"] = True
         if inplace:
             result['edit_execution']='private_desktop'
-        result.update(execution='private_window_station' if private_station else 'private_desktop',elapsed_seconds=round(time.monotonic()-start,3))
+        if result.get("isolation"):result["isolation"]["job_drained"]=True
+        result.update(execution='private_window_station'  if private_station else 'private_desktop',elapsed_seconds=round(time.monotonic()-start,3))
         return result
 
 
@@ -544,12 +662,13 @@ if __name__=='__main__':
     except Exception as exc:
         import traceback
         where = ' / '.join(f.name for f in traceback.extract_tb(exc.__traceback__) if
-                           Path(f.filename).name in ('layout_gt.py','gt_batch.py','gt_page_editor.py','gt_patch.py','gt_patch_native.py','gt_inplace.py','gt_fast.py'))
+                           Path(f.filename).name in ('gt_migration.py','gt_native87.py','gt_acceptance.py','gt_builder.py','layout_gt.py','gt_batch.py','gt_page_editor.py','gt_patch.py','gt_patch_native.py','gt_inplace.py','gt_fast.py'))
         failure = dict(timeout=isinstance(exc, TimeoutError), error=f'{type(exc).__name__}: {exc} {where}'.strip())
         # The worker runs this file as __main__ while layout_gt imports gt_background.
         phase = getattr(exc, "editor_start_phase", None)
         if failure["timeout"] and phase in EditorStartTimeout.phases:
             failure["editor_start_phase"] = phase
+            failure["startup_stats"] = getattr(exc,"startup_stats",{})
             wait = getattr(exc, "startup_wait", None)
             if wait in EditorStartTimeout.waits:
                 failure["startup_wait"] = wait

@@ -131,8 +131,9 @@ class Manifest(ManifestFixtures, TestCase):
         self.assertEqual(len(read_json(dest/"manifest.json")["address_check"]["missing"]),1201)
 
     def test_no_overwrite_and_no_staging_left(self):
-        with self.assertRaises(ValueError):
-            gt_manifest.export_manifest(self.rows, self.info, self.dest/"unavailable")
+        nested=self.dest.parent/"missing"/"nested"
+        gt_manifest.export_manifest(self.rows,self.info,nested)
+        self.assertTrue((nested/"manifest.json").is_file())
         self.dest.mkdir()
         with self.assertRaises(Problem) as err:
             self.export()

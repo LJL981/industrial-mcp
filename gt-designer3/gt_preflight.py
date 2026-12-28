@@ -110,7 +110,7 @@ def inspect_plan(rows, changes, grab_page, resolution, *, in_place=False):
                     require(resolution and box[0]+box[2]<=resolution[0] and box[1]+box[3]<=resolution[1],
                             "无法确认画布或按钮超界")
                 else:
-                    prepare(rows,[c])
+                    prepare(rows,[c],multi=in_place)
                 candidates.append((c,entry,box))
             except ValueError as exc:
                 entry.update(code="INVALID_TARGET",reason=str(exc))
@@ -198,7 +198,9 @@ def run(source,expected,changes,allow_existing,*,in_place=False,allow_unrelated=
                         # Extra screenshots are optional only for the dry-run handoff.
                         # The ordinary write path performs all checks on a cache miss.
                         try:
-                            capture_source(w,home,sha,display,table,rows,changes,groups,pictures,raw_groups,previews)
+                            ms=capture_source(w,home,sha,display,table,rows,changes,groups,pictures,raw_groups,previews)
+                            if ms is not None:
+                                handoff["preview_ms"]={"before":ms}
                         except (OSError,ValueError):
                             w.guard()
     ready=not blockers and all(x["eligible"] for x in results)

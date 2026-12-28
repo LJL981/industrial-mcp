@@ -35,7 +35,7 @@ def session(temp, screen):
 def reports(w, folder, timer, stage):
     folder.mkdir()
     csv = folder/'objects.csv'
-    fast = w.series==2000 or (w.series==3000 and stage in ("before","after"))
+    fast = w.series in (2000,3000)
     _, items = gt._export_open(w, csv, 'objects', w.series, batch=fast)
     timer.mark(stage+'_export')
     report,errors,warnings,_,_ = gt._check_open(w,folder,batch=fast)

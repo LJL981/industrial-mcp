@@ -24,7 +24,7 @@ from mcp.types import ToolAnnotations
 from pydantic import BaseModel, Field
 
 SCOPE = ("风格选择、版式设计、素材制作、业务决策和展示报告由 Skill 或 AI 处理。"
-         "MCP 只执行明确的工程操作和核验。")
+         "从零新建或 GTX 转 GTY 用 gt_build，转换须明确 plan.mode=convert。MCP 只执行明确的工程操作和核验。原生图元与窗口核验见 gt_modify、gt_check、gt_preview。新建先预检，按 delivery_ready 和 unresolved 判定，通信回读用 gt_check(mode=communication)。")
 
 
 class EngineeringMCP(FastMCP):
@@ -69,6 +69,8 @@ class EngineeringMCP(FastMCP):
                     data.setdefault("dry_run", True)
                 if not data.get("dry_run") and data.get("stage") != "input_validation" and "verification" not in data:
                     data.update(status(data))
+            if isinstance(result,tuple) and isinstance(result[1],dict):
+                result[1]["service_ms"]=round((time.perf_counter()-start)*1000,3)
             result = bounded_result(result, self.profile, arguments)
             code = diagnostics.outcome(result)
             return result
@@ -98,10 +100,11 @@ def page(rows, offset, limit, maximum=300):
 
 @app.tool(annotations=read)
 def gt_status(timings: bool=False, timing_since: str="") -> dict[str, object]:
-    """timings=true 统计当前进程已完成调用，timing_summary 汇总、timings 分工具、check_timings 分检查模式。记录 timing_summary.snapshot_id，结束时传 timings=true 和 timing_since=该标识获取 timing_delta，含起始查询、不含本次查询。仅保留最近 32 个快照。failures 含 input_rejections 和 execution_failures，cached_failures 与 failed_task_lookups 另计。读取已安装编辑器文件版本和运行窗口。"""
+    """timings=true 统计当前进程已完成调用，timing_summary 汇总、timings 分工具、check_timings 分检查模式。记录 timing_summary.snapshot_id，结束时传 timings=true 和 timing_since=该标识获取 timing_delta，含起始查询、不含本次查询。同进程保留最近 32 个快照，timing_file 是统计副本。failures 含 input_rejections 和 execution_failures，cached_failures 与 failed_task_lookups 另计。读取已安装编辑器文件版本和运行窗口。"""
     if timing_since and not timings:
         return dict(ok=False, error_code="INVALID_INPUT", retryable=False,
                     message="timing_since 需同时传 timings=true")
+    from gt_builder import capabilities
     installed = {}
     for model, exe in [('1000','GTD3'),('2000','GTD3_2000'),('3000','GTD3_3000')]:
         path = root / exe / ('' if model=='1000' else 'App') / (exe+'.exe')
@@ -113,7 +116,7 @@ def gt_status(timings: bool=False, timing_since: str="") -> dict[str, object]:
     result = subprocess.run([shell,'-NoProfile','-NonInteractive','-ExecutionPolicy','Bypass',
                              '-File', Path(__file__).with_name('live.ps1')],
                             capture_output=True, timeout=20, creationflags=subprocess.CREATE_NO_WINDOW)
-    return dict(**(diagnostics.snapshot(since=timing_since) if timings else {}),ok=not result.returncode,version=gt_background.VERSION,profile=app.profile,response_chars=gt_profiles.response_chars(app.profile),diagnostics=diagnostics.enabled(),tools=len(app._tool_manager.list_tools()),execution='isolated',clipboard='private_station_or_blocked',in_place_environment="GOT2000 中文 1.410.0.3，读取原厂缩放，需显示与坐标工具栏",screen_auto=['audit','check','export','new_screen','patch','batch_layout','preview'],installed=installed, running=json.loads(result.stdout.decode('utf-8-sig'))
+    return dict(**(diagnostics.export_snapshot(timing_since) if timings else {}),ok=not result.returncode,version=gt_background.VERSION,profile=app.profile,response_chars=gt_profiles.response_chars(app.profile),diagnostics=diagnostics.enabled(),tools=len(app._tool_manager.list_tools()),execution='isolated',clipboard='private_station_or_blocked',in_place_environment="GOT2000 中文 1.410.0.3，读取原厂缩放，需显示与坐标工具栏",screen_auto=['audit','check','export','new_screen','patch','batch_layout','preview'],installed=installed,build_capabilities=capabilities(installed), running=json.loads(result.stdout.decode('utf-8-sig'))
                 if not result.returncode else None, error=result.stderr.decode('utf8','replace')[:400])
 
 
@@ -695,7 +698,7 @@ def gt_design_analyze(export: str, width: int | None=Field(default=None,ge=1,le=
 def gt_design_verify(original: str, modified: str, screens: list[str] | None=None,
                      changes: list[PropertyChange | Placement] | None=None,
                      linked_states: bool=False) -> dict[str,object]:
-    """离线核验两份原厂全部画面对象 CSV。传入原 changes 清单严格核对布局、GTX 字号/颜色等或 GTY 联动属性（linked_states=true）。无清单沿用旧规则，仅允许指定页的简单注释文字色与开关主记录填充色。对齐须查原生证据。"""
+    """离线核验两份原厂全部画面对象 CSV。传入原 changes 清单严格核对布局、GTX 字号/颜色等或 GTY 联动属性（linked_states=true，预期不符查 mismatches）。无清单沿用旧规则，仅允许指定页的简单注释文字色与开关主记录填充色。对齐须查原生证据。"""
     from gt_project_data import verify_export
     return verify_export(original,modified,screens,changes,linked_states)
 
@@ -704,7 +707,7 @@ def gt_design_verify(original: str, modified: str, screens: list[str] | None=Non
 def gt_gtx_patch(path: str, expected_sha256: str=Field(pattern=r"^[0-9a-fA-F]{64}$"),
                  changes: list[PropertyChange | PaletteChange]=Field(min_length=1,max_length=160),
                  output: str="",previews: bool=False,pid: int=0,allow_existing: bool=False,dry_run: bool=False,in_place: bool=False,allow_unrelated: bool=False) -> dict[str,object]:
-    """GOT2000 1.410。dry_run=true 时省略 output，先检查 ready 和 items。非连续编号禁止粘贴。简单注释文字色、字号、同规格点阵字体、水平对齐、垂直对齐和固定画面切换 Rect_12 的 ON/OFF 图形颜色、边框色可传 in_place=true 原位修改 1 至 32 项，预检也须同参数。allow_unrelated 与 allow_existing 同时为 true 时原位模式还允许目标页其他可核实编号的越界警告；正式写入须新目录。按明确的 screen、id、field、before（对象表原值）、after（颜色可传六位 RGB、#RRGGBB、RGB(r,g,b) 或三整数数组）修改副本。发布后使用 output_project_id 核验副本。另支持单个 A1 SW_02 位开关，field=OFF图形库配色，before、after 为蓝色或红色，ON 必须为蓝色。默认组方式仅支持简单注释文本颜色、双状态 Rect_12 开关 OFF 图形颜色。组模式1至160项，每个编号仅一次。原位可同编号多属性，同字段不得重复。单独传 allow_existing=true 只接受其他画面前后完全一致的 GT_W00001/2 警告。后台失败检查 ok=false、call_id、stage、error_code，勿自动改用其他写入入口。按 RGB565 精度回读，保留 JPEG。新目录含 project.GTX、receipt.json、原厂前后检查及可选截图。"""
+    """GOT2000 1.410。dry_run=true 时省略 output，先检查 ready 和 items。非连续编号禁止粘贴。简单注释文字色、字号、同规格点阵字体、水平对齐、垂直对齐和固定画面切换或单动作点动 Rect_12 的 ON/OFF 图形颜色、边框色可传 in_place=true 原位修改 1 至 32 项，预检也须同参数。allow_unrelated 与 allow_existing 同时为 true 时原位模式还允许目标页其他可核实编号的越界警告；正式写入须新目录。按明确的 screen、id、field、before（对象表原值）、after（颜色可传六位 RGB、#RRGGBB、RGB(r,g,b) 或三整数数组）修改副本。发布后使用 output_project_id 核验副本。另支持单个 A1 SW_02 位开关，field=OFF图形库配色，before、after 为蓝色或红色，ON 必须为蓝色。默认组方式仅支持简单注释文本颜色、双状态 Rect_12 开关 OFF 图形颜色。组模式1至160项，每个编号仅一次。原位可同编号多属性，同字段不得重复。单独传 allow_existing=true 只接受其他画面前后完全一致的 GT_W00001/2 警告。后台失败检查 ok=false、call_id、stage、error_code，勿自动改用其他写入入口。按 RGB565 精度回读，保留 JPEG。新目录含 project.GTX、receipt.json、原厂前后检查及可选截图。"""
     from gt_validation import patch_rejection
     rejected = patch_rejection(changes, in_place=in_place, allow_existing=allow_existing,
                                allow_unrelated=allow_unrelated, output=output, dry_run=dry_run,
@@ -723,10 +726,10 @@ def gt_gtx_patch(path: str, expected_sha256: str=Field(pattern=r"^[0-9a-fA-F]{64
 
 @editor_tool(annotations=create)
 def gt_design_preview(path: str, output: str, expected_sha256: str, screens: list[str] | None=None,
-                      pid: int=0) -> dict[str,object]:
-    """隔离打开 GTX 或 GTY 副本，由原厂编辑器导出画面 PNG 到新目录，含编辑器示例值，非现场状态。"""
+                      pid: int=0, asset_hashes: bool=False, native_groups: bool=False) -> dict[str,object]:
+    """GTX 和 GTY 可传 asset_hashes 或 native_groups 核对图片及原生组。隔离打开 GTX 或 GTY 副本，由原厂编辑器导出画面 PNG 到新目录，含编辑器示例值，非现场状态。"""
     from gt_patch import preview
-    return preview(active_gt.resolve(path,pid),output,expected_sha256,screens)
+    return preview(active_gt.resolve(path,pid),output,expected_sha256,screens,asset_hashes=asset_hashes,native_groups=native_groups)
 
 
 gt_profiles.configure(app, gt_profiles.parse() if __name__ == '__main__' else 'full', SCOPE)
