@@ -6,7 +6,7 @@ import time
 from pathlib import Path
 from uuid import uuid4
 
-CODES = frozenset("""BUSY TIMEOUT EDITOR_START_TIMEOUT ISOLATION_CLEANUP_FAILED INVALID_INPUT OPERATION_FAILED UNKNOWN_PROJECT STALE_PROJECT
+CODES = frozenset("""BUSY TIMEOUT EDITOR_START_TIMEOUT ISOLATION_CLEANUP_FAILED ISOLATION_BLOCKED INVALID_PLAN INVALID_INPUT OPERATION_FAILED UNKNOWN_PROJECT STALE_PROJECT
 UNKNOWN_TASK OUTPUT_CHANGED OUTPUT_EXISTS INTERRUPTED CANCELLED NO_OBJECTS UNSUPPORTED
 UNSUPPORTED_SHAPE UNKNOWN_TOOL INVALID_ARGUMENTS INVALID_COLOR TOOL_ERROR OK REPLAY CACHED_FAILURE
 FAILED_TASK_LOOKUP RUNNING""".split())
@@ -20,7 +20,8 @@ SNAPSHOTS = {}
 SNAPSHOT_LIMIT = 32
 _LOCK = Lock()
 _ADDITIVE = ("calls", "total_ms", "failures", "input_rejections", "execution_failures",
-             "cached_failures", "failed_task_lookups", "replays", "limited")
+             "cached_failures", "failed_task_lookups", "replays", "limited", "isolation_stops", "build_isolation_events")
+_SEEN_INCIDENTS = {}
 
 
 def enabled():
@@ -93,8 +94,22 @@ def _count(table, name, ms, code, data):
         # A worker can also raise ValueError after dispatch, e.g. during readback.
         dispatched = isinstance(data, dict) and (data.get("task_id") or data.get("call_id")
                                                 or data.get("dispatched") is True)
-        rejected = code in ("INVALID_ARGUMENTS","INVALID_INPUT","INVALID_COLOR") and not dispatched
-        stat["input_rejections" if rejected else "execution_failures"] += 1
+        rejected = (code in ("INVALID_ARGUMENTS","INVALID_INPUT","INVALID_COLOR","INVALID_PLAN") or
+                    (code=="UNSUPPORTED" and isinstance(data,dict) and data.get("dispatched") is False)) and not dispatched
+        if code in ("ISOLATION_BLOCKED","ISOLATION_CLEANUP_FAILED"):
+            stat["isolation_stops"] += 1
+            # This path only counts a dispatched build. gt_task uses FAILED_TASK_LOOKUP.
+            if name=="gt_build" and isinstance(data,dict):
+                import re
+                key=data.get("incident_id")
+                if (isinstance(key,str) and re.fullmatch(r"B[0-9a-f]{24}-[0-9a-f]{32}",key)
+                        and key not in _SEEN_INCIDENTS):
+                    _SEEN_INCIDENTS[key]=True
+                    stat["build_isolation_events"]+=1
+                    if len(_SEEN_INCIDENTS)>2048:
+                        del _SEEN_INCIDENTS[next(iter(_SEEN_INCIDENTS))]
+        else:
+            stat["input_rejections" if rejected else "execution_failures"] += 1
 
 
 def record(profile, registered, code, start, response=None, arguments=None):

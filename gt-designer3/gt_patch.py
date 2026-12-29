@@ -100,7 +100,45 @@ def grab(w, p, cut=False, select=True):
     )
 
 
-def paste(w, b):
+def _paste_new(w, b):
+    """Keep a real owner on the private station until the new object is accepted."""
+    require_private(clipboard=True)
+    w.guard()
+    fmt=cb.RegisterClipboardFormat("GTD_CLIPBOARD_DRAWOBJ_GROUPS")
+    owner=gui.CreateWindow("STATIC","",wc.WS_POPUP,0,0,0,0,0,0,0,None)
+    try:
+        cb.OpenClipboard(owner)
+        try:
+            _write({fmt:b})
+        finally:
+            cb.CloseClipboard()
+        seq=cb.GetClipboardSequenceNumber()
+        with _clipboard():
+            require(cb.GetClipboardOwner()==owner and cb.IsClipboardFormatAvailable(fmt),
+                    "新对象私有剪贴板所有者不符")
+            data=cb.GetClipboardData(fmt)
+            require(data[:len(b)]==b and not any(data[len(b):]),"新对象私有剪贴板回读不符")
+        # A synchronous WM_COMMAND can overtake the queued cut/selection
+        # notifications. Let the editor consume the cut first. Paste only once.
+        view=w.guard()
+        gt.pause_until(lambda:gt.geometry(w.h)==[""]*4,2,interval=.03)
+        require(w.guard()==view and cb.GetClipboardSequenceNumber()==seq and
+                cb.GetClipboardOwner()==owner,"回填前画布或私有剪贴板变化")
+        w.post(w.h,wc.WM_COMMAND,0xE125,0)
+        time.sleep(.25)
+        v=w.guard()
+        require(v==view and cb.GetClipboardSequenceNumber()==seq and cb.GetClipboardOwner()==owner,
+                "新对象回填过程中私有剪贴板发生变化")
+        w.post(v,wc.WM_KEYDOWN,13,0x1C0001)
+        w.post(v,wc.WM_KEYUP,13,0xC01C0001)
+        time.sleep(.18)
+    finally:
+        gui.DestroyWindow(owner)
+
+
+def paste(w, b, *, fresh=False):
+    if fresh:
+        return _paste_new(w,b)
     w.guard()
     with _clipboard():
         _write({cb.RegisterClipboardFormat("GTD_CLIPBOARD_DRAWOBJ_GROUPS"): b})

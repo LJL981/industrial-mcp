@@ -394,8 +394,8 @@ def edit(path:str,expected_sha256:str,changes:list[Maintenance],width:int,height
     import os,tempfile
     from pathlib import Path
     from uuid import uuid4
-    gt.require_private()
-    require(bg.location()[1]==os.environ["GT_MCP_STATION"] and all(c.op in STYLE for c in changes),"外观需受保护桌面")
+    gt.require_private(blocked=True)
+    require(all(c.op in STYLE for c in changes),"外观操作不符")
     root=Path(tempfile.gettempdir())
     tmp=root/("G3"+uuid4().hex[:8]+".GTX")
     src,data,_=gt._ready(path,tmp,"")

@@ -181,9 +181,7 @@ def apply(path:str,output:str,expected_sha256:str,changes:list[PropertyChange],p
     from gt_fast import session,reports,write,preserve,Timing,digest
     from gt_page_editor import open_page
     from gt_batch import _progress
-    from gt_background import location
-    gt.require_private()
-    require(location()[1]==os.environ["GT_MCP_STATION"],"GTY 属性写入要求禁用剪贴板的独立桌面")
+    gt.require_private(blocked=True)
     timer=Timing()
     dest=Path(output).resolve()
     require(not dest.exists() and not dest.suffix and Path(path).suffix.lower()==".gty","须为 GTY 和新的输出目录")

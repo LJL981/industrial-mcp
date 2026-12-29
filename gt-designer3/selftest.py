@@ -27,8 +27,11 @@ async def verify():
                 require(not result.isError, name + " failed: " + str(result.content)[:250])
                 return result.structuredContent or json.loads(result.content[0].text)
             st=await call("gt_status")
+            if (ROOT/"OFFLINE_ONLY").is_file():
+                require(st.get("offline_only") is True and st.get("native_session_ready") is False,
+                        "Offline-only marker was not applied")
             names={t.name for t in (await c.list_tools()).tools}
-            require(st.get("version")=="0.9.87", "Unexpected MCP version")
+            require(st.get("version")=="0.10.28", "Unexpected MCP version")
             require(len(names)==53 and {"gt_gtx_patch","gt_project_export","gt_xref"} <= names, "Tool mismatch")
             bad = await call("gt_gtx_patch", path=str(Path(tmp)/"missing.GTX"),
                              output=str(Path(tmp)/"unused"),expected_sha256="0"*64,
@@ -71,15 +74,27 @@ async def profiles():
                     return result.structuredContent or json.loads(result.content[0].text)
                 st=await query("gt_status",timings=True)
                 require(st["profile"]==mode and st["tools"]==count,mode)
-                require(st["version"]=="0.9.87" and st["response_chars"]>=2000,"Status mismatch")
+                require(st["version"]=="0.10.28" and st["response_chars"]>=2000,"Status mismatch")
                 require("gt_build" in {t.name for t in tools},"Missing build entry")
                 planned=await query("gt_build",plan=dict(series=2000,model="GT25**-W",width=800,height=480,
                                    font="轮廓黑体",plc="iQ-F"))
                 require(planned.get("state")=="validated" and not planned["native_check"],"Build preflight failed")
+                require("geometry_summary" in planned and "execution_conditions" in planned,"Incomplete engineering preflight")
+                if (ROOT/"OFFLINE_ONLY").is_file():
+                    require(planned.get("offline_only") is True and planned.get("native_session_ready") is False
+                            and planned.get("native_build")=="wizard_blocked","Unexpected native build readiness")
                 params=next(t.inputSchema["properties"] for t in tools if t.name=="gt_modify")
                 require({"previews","linked_states"}<=params.keys(),"Stale tool schema")
                 schemas={t.name:t.inputSchema["properties"] for t in tools}
+                build_schema=next(t.inputSchema for t in tools if t.name=="gt_build")
+                require({"empty_template","page_creation"} <= build_schema["$defs"]["Plan"]["properties"].keys(),"Missing page schema")
+                require({"native","reference"}==set(build_schema["$defs"]["PageCreation"]["properties"]["method"]["enum"])
+                        and {"reserved_words","stride_words","offset_words"}<=build_schema["$defs"]["StringSpec"]["properties"].keys()
+                        and {"completion_source","cancel_bit","timeout_ms"}<=build_schema["$defs"]["NumberSpec"]["properties"].keys(),
+                        "Missing dynamic data or window fields")
                 require("timing_since" in schemas["gt_status"]
+                        and {"comparison","samples","object_export","screen_export","before_save_export","evidence_receipt"}<=schemas["gt_build"].keys()
+                        and not planned.get("executable") and "next_args" not in planned
                         and "manifest" in schemas["gt_check"]["reported_addresses"]["description"]
                         and "GTX" in schemas["gt_compare"]["linked_states"]["description"]
                         and not params["previews"]["default"], "Client parameter guidance missing")

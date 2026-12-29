@@ -54,13 +54,15 @@ class Recovery(IsolatedAsyncioTestCase):
 
     async def test_worker_response_across_process_boundary(self):
         @contextmanager
-        def timeout(folder, station):
+        def timeout(folder, station, *, monitor=None):
             self.assertTrue(station)
             error = dict(error="worker text", timeout=True, editor_start_phase="report_panel")
             (folder/"out.json").write_text(json.dumps(error), "utf8")
             yield 42
         wait = bg.event.WaitForSingleObject
         with patch.object(bg, "JOB_LOCK", "Local\\GTTest_" + uuid4().hex), \
+             patch.object(bg, "supervisor_session", return_value=(0,0)), \
+             patch.object(bg.InputGuard, "sample"), \
              patch.object(bg, "_job", timeout), patch.object(bg.proc, "GetExitCodeProcess", return_value=0), \
              patch.object(bg.event, "WaitForSingleObject", side_effect=lambda h,t: bg.wc.WAIT_OBJECT_0 if h==42 else wait(h,t)):
             first = await self.preview()

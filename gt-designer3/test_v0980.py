@@ -83,7 +83,8 @@ class V0980(unittest.TestCase):
             return dict(screen=f"B-{n}",items=[dict(kind="文本",x=i,y=10,text="A") for i in range(count)])
         compile_plan(Plan(**self.plan,pages=[page(1,64),page(2,64),page(3,32)]))
         for count in (65,106,128):compile_plan(Plan(**self.plan,pages=[page(1,count)]))
-        for pages in [[page(1,129)],[page(1,64),page(2,64),page(3,33)]]:
+        compile_plan(Plan(**self.plan,pages=[page(1,64),page(2,64),page(3,33)]))
+        for pages in [[page(1,129)],[page(n,120) for n in range(1,11)]+[page(11,1)]]:
             with self.assertRaises(ValueError):compile_plan(Plan(**self.plan,pages=pages))
 
 

@@ -5,7 +5,6 @@ from tempfile import TemporaryDirectory
 from typing import Literal
 from uuid import uuid4
 import json
-import subprocess
 import time
 
 from pydantic import Field
@@ -75,7 +74,7 @@ def _wizard(src, dst, plan):
     from gt_page_editor import open_initial
     gui,wc=gt.gui,gt.wc
     _,exe=gt.editor(dst)
-    proc=subprocess.Popen([exe,src],cwd=exe.parent)
+    proc=gt.start_editor(exe,src)
     pid=proc.pid
     z=dialog(pid,"机种设置",25)
     time.sleep(.45)

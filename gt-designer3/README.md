@@ -1,8 +1,8 @@
-# 三菱 GT Designer3 MCP 0.9.87 | Mitsubishi GOT Engineering Tools
+# 三菱 GT Designer3 MCP 0.10.28 开发候选 | Mitsubishi GOT Engineering Tools
 
-[操作说明](MANUAL-0.9.87.md) · [版本记录](V0.9.87-PLAN.md) · [下一阶段计划](V0.9.87-PLAN.md#roadmap) · [盲测指南](BLIND-TEST.md)
+[操作说明](MANUAL-0.10.28.md) · [版本记录](V0.10.28-PLAN.md) · [下一阶段计划](V0.9.81-0.9.99-ROADMAP.md#after100) · [盲测指南](BLIND-TEST.md)
 
-[![版本](https://img.shields.io/badge/version-0.9.87-176B87)](V0.9.87-PLAN.md) ![Windows](https://img.shields.io/badge/Windows-x64-0078D4) ![Python](https://img.shields.io/badge/Python-3.12-3776AB)
+[![版本](https://img.shields.io/badge/version-0.10.28_dev-176B87)](V0.10.28-PLAN.md) ![Windows](https://img.shields.io/badge/Windows-x64-0078D4) ![Python](https://img.shields.io/badge/Python-3.12-3776AB)
 
 本地 stdio 服务通过磁盘工程和隔离副本读取、修改并核验三菱 GOT 工程。以 GOT2000 和 GOT3000 为主，保留 GOT1000 查询。未保存的前台内容不在磁盘快照中。
 
@@ -10,10 +10,155 @@ The local stdio server inspects saved GOT projects and applies explicit changes 
 
 [快速开始](#快速开始) · [完整清单与独立复核](#完整清单与独立复核) · [安装和切换](#安装和切换) · [原位属性和布局](#v0940-原位属性和布局) · [职责范围](#本版职责和迁移)
 
-[V0.9.30 稳定基线](https://github.com/LJL981/industrial-mcp/tree/gt-designer3-v0.9.30/gt-designer3) · [V0.9.87 使用说明](MANUAL-0.9.87.md) · [本机测试范围](V0.9.87-PLAN.md)
+[V0.9.30 稳定基线](https://github.com/LJL981/industrial-mcp/tree/gt-designer3-v0.9.30/gt-designer3) · [V0.10.28 使用说明](MANUAL-0.10.28.md) · [本机测试范围](V0.10.28-PLAN.md)
 
 
-## 0.9.87 工程构建与复核候选版
+## 0.10.28 叠加窗口位置与对象表
+
+**开发候选，稳定版仍为 V0.9.30。** 613 项离线回归通过。四页组合工程的原厂复测在绘制阶段取消，未完成冷开验收。独立新建窗口、任意字开关常数及完整输入事务仍有限制。请按 `gt_status` 和 `gt_build` 预检的实际返回值判断可执行范围。
+
+原厂对象表不列出叠加位置，按页遍历却能选中它。构建先验证位置的画面、类型、通道和坐标，经过时在 `property_pass` 单列 `position_step`。未知或重复选择仍会停止。窗口位置不能证明运行反馈。
+
+Version 0.10.28 checks the superimpose position separately before the grouped property walk. All 613 offline tests passed. The four-screen native retest was cancelled before cold verification. Version 0.9.30 remains the stable baseline.
+
+## 0.10.27 按页核对字符和输入属性
+
+GOT3000 建页预检返回 `engineering.cold_readback`。同一页有多个额外属性目标时，候选实现合并冷开遍历。每个对象的地址、字族、字符代码或写入结束设置仍独立核对。保存前与冷开全表检查保留。双页双字符串和字符串混排 REAL 输入已在 1.411 上完成冷开与原厂检查。带叠加位置的组合在 0.10.27 受阻。
+
+Version 0.10.27 groups supplemental property checks by page and keeps individual comparisons. Two basic-screen samples passed native checks. The initial build with a superimpose position stopped during cold verification.
+
+## 0.10.26 数值输入确认
+
+依据 GOT3000 手册 10.5，`gt_build` 预检用 `comparison.input_confirmation` 和 `samples` 核对多控件的用户 ID、两路系统信号与复位次序。切窗期间无法关联的应答单列。工程配置、GOT 输入确认、PLC 应答和现场动作分别核实。
+
+Version 0.10.26 checks numeric input IDs and reset sequences in caller-supplied samples. It cannot certify PLC acceptance or storage.
+
+## 0.10.25 画面脚本批量核对
+
+按手册 68.6、68.8、68.13，`gt_build` 预检可对照脚本目录、保存前和冷开的画面绑定，以及调用方提供的最新八字执行历史。原厂语法、实际显示和通信需独立验证。
+
+Version 0.10.25 compares screen script files, page bindings and supplied history snapshots offline. It never executes script text.
+
+## 0.10.24 连续复制前后整表核对
+
+按手册 22.7 逐项推算多选复制目标，支持按源对象清单、复制前对象表和复制后对象表核对地址增量、状态、其他列及既有对象。`comparison.copy_trial` 限预检，无法从 CSV 读取的字段保留 `unknown`。没有新增原厂写入入口。
+
+Version 0.10.24 checks multi-object copy projections and compares the two supplied CSV exports offline.
+
+## 0.10.23 数据浏览器行定位
+
+`gt_build` 对新建对象表按页核对控件 ID 和坐标。分别统计主记录、状态子记录、无 ID 的文本及定位冲突。原厂表头和辅助功能行的字段顺序须单独验证。
+
+Version 0.10.23 identifies page-local rows and flags ambiguous control IDs before a batch operation.
+
+## 0.10.22 叠加触控相交与样本字序
+
+新增跨页控件交叠对照，区分窗口外框、显示对象和触控区域。`comparison.sample_orders` 可为仅显示格式的 REAL 控件逐项指定离线采样字序，保留工程声明。
+
+Version 0.10.22 checks cross-page touch intersections and supports explicit sample-only word order for REAL displays.
+
+## 0.10.21 连续复制核验与 Unicode 容量
+
+`gt_build` 对同页重复项给出源对象、数量、间距和每个地址角色。传入对象表即可按页、坐标和类型核对每个成员。Unicode 显示将监视字数、终止符、半角位数和像素估算分别列出。仅供离线复核。
+
+Version 0.10.21 checks declared sequences against object exports and distinguishes Unicode word storage from display capacity.
+
+## 0.10.20 按页批量核对属性
+
+新建 GTY 按页显示对象进度，字符和数值冷开回读单列阶段。改用原厂属性表的列名、原值和选择框共同识别新对象。原厂目录、可编辑字段与实测写入范围分别记录。`engineering.repeated_layouts` 按同页、同型、等距和各软元件角色的固定差值列出连续复制候选，仅供预检。
+
+Version 0.10.20 tracks progress within a page and identifies which native field failed on reopen.
+
+## 0.10.19 字开关固定常数
+
+分别公布原厂已验常数和清单可声明的范围。校验完整动作文本、间接操作、地址、状态和常数。组合样例通过后才开放对应值。
+
+Version 0.10.19 distinguishes supported constants from the declared numeric range and rejects residual indirect operations.
+
+## 0.10.18 REAL 输入与结束通知
+
+原厂对象表核对输入软元件和操作许可。针对对象表未列出的写入结束位和动作，逐个从属性表复读。输入使用的 PLC 应答、量程与联锁须另验。
+
+Version 0.10.18 adds explicit write-complete notification and operation permission checks for REAL input.
+
+## 0.10.17 Unicode 直接映射
+
+给定明确的直接映射，核对低字节在前、关闭偏置、中文简体字形、显示位数、PLC 字区与保留空间。PLC 终止条件使用调用方样本单独检查。
+
+Version 0.10.17 verifies native ordering and separates the displayed Unicode words from reserved storage.
+
+## 0.10.16 叠加窗口配置核验
+
+在 GT37**-WX 新工程中显式配置叠加窗口 1 和基本页位置。控制字、隐藏编号和位置在保存前及冷开后分别核对。实际窗口反馈、运行和 PLC 联锁需另验。
+
+Version 0.10.16 checks the superimpose channel and the base-screen position before saving and after reopening.
+
+## 0.10.15 数据容量与构建时间
+
+新增 GTY 建页时的 Unicode 显示位数和地址范围核对。查看 `engineering.address_spans` 和 `engineering.dynamic`，分开核对显示容量与 PLC 预留区。单次构建的超时上限按页面和控件属性计算，保留用户取消与隔离保护。已在引用空白窗口的四页对照工程中核对两种固定切换目标，独立建窗和 PLC 叠加仍需分别验收。
+
+Version 0.10.15 adds explicit Unicode display lengths and address spans. Fixed navigation to an imported blank window and PLC-controlled superimposition are verified separately.
+
+## 0.10.14 直接编辑与复核
+
+已在新建 GT37**-WX 工程核对点动开关、位指示灯、整数显示、整数输入和 Unicode 字符串显示。用 `engineering.page_creation.reference_controls.verified_kinds` 判断操作控件的可用类型。字开关的非零常数、独立建窗和完整业务联动仍在验证。数据框可能按字符单元取整，预检的 `width_hint` 只提供估算，保存前与冷开都按原始尺寸核对。
+
+Version 0.10.14 verifies separate request, feedback, visibility and enable bits in new GTY projects. The data control tests cover address, font, geometry and the selected native properties. Controller behavior requires separate validation.
+
+## 0.10.13 基本画面往返
+
+**双页实建已通过，四页完整业务工程仍在开发中。** 在 GT Designer3 1.411.0.0 的 GT37**-WX、iQ-F 新建工程上，已核对两张基本画面的标题、双向切换、UDP明朝、保存前导出、关闭重开和原厂检查。使用 `page_creation.method=reference`，仅含基本页时由新向导创建空白页，无需提供模板。按目标类型检查 `reference_switch.verified_targets`，并核对每个目标的 `writer_available` 和整份清单的 `executable`。历史评审包不自动更新。
+
+Version 0.10.13 verifies two-way navigation in a new two-screen GOT3000 project. Review the target type, page origin and per-item restrictions before dispatch.
+
+## 0.10.12 历史范围
+
+**V0.10.12 为离线评审候选，V0.9.30 仍为稳定基线。** 两次双页构建均在保存前中止，本轮没有通过原厂冷开的新 GTY。三个新写入分支保留执行限制。已有工程和客户端不会自动切换版本。
+
+- `gt_build` 预检的 `engineering.page_creation_plan` 按画面列出拟用来源、尺寸和空页要求，按开关列出目标、固定动作与状态。首屏、从向导复制的基本页、显式引用窗口、独立新建窗口分别标识。
+- `gt_status` 的 `build_capabilities["3000"].engineering.page_creation` 分列 `reference_switch.verified_targets`、`native.verified_sizes`、`reference_controls.verified_kinds`。空列表表示该分支还没有实测通过项。查看 `native_limits` 与 `executable` 后再判断。
+- 对照原厂对象表时保留 X/Y 地址原文，依据 PLC 的进制识别合法的四位补零格式。该规则只用于比对，写入范围没有扩大。
+- 详见[接口和预检样例](MANUAL-0.10.12.md)与[本轮实测范围](V0.10.12-PLAN.md)。
+
+Version 0.10.12 adds per-page provenance, fixed switch targets and control diagnostics. Two native builds stopped before save. The review kit keeps the new writers disabled and supports offline comparison against existing exports and receipts.
+
+## 0.10.9 历史范围
+
+**V0.10.9 为离线评审候选。** GOT3000 GT37**-WX 的单页文本已用新建工程验证原厂属性表写入、UDP明朝精确回读、保存与冷开，数据检查 0 错误、0 警告。双页切换开关回填和独立建窗尺寸提交未通过，当前禁止下发对应写入。V0.9.30 仍为稳定基线。
+
+- `gt_build(dry_run=true)` 的 `comparison.baseline` 接收完整原清单，按画面和对象序号对照字段，按地址用途和次数核对绑定。查看 `comparison_summary` 及 `engineering.comparison`。
+- `overlays` 区分基本页上的控制、反馈、关闭与窗口映射，`comparison` 可提供保存前和冷开记录。与静态调用、全局重叠窗口控制字分别检查。
+- `string_spec` 支持偏移、单项预留、索引基数和步长。`number_spec` 和 `samples` 支持分辨 REAL 的字序、量程、完成来源、取消和应答超时。只分析调用方提供的采样。
+- 看 `blocker_counts`、`native_limit_counts`、`execution_conditions` 和 `executable`。出现 `reference_switch_pending_native`、`reference_control_pending_native` 或 `native_window_pending` 时保留原需求，禁止实写、重试或以别的控件替代。
+- [前版预检与证据手册](MANUAL-0.10.3.md)仍适用于两阶段对象表与引用来源复核。
+
+Version 0.10.9 provides offline plan comparison, window and data diagnostics, and event trace analysis. One new GTY text object passed the native save and reopen checks. Reference navigation and source-free window creation remain blocked.
+
+本轮仅提供离线评审包。包内 `OFFLINE_ONLY` 标记禁止启动原厂任务。安装后先检查 `gt_status` 中的 `offline_only=true` 和 `native_session_ready=false`。纯离线可运行查询、样例解析、构建清单预检和隔离环境探针。首次读取 GTX/GTY 画面、写入、截图及原厂检查可能需要编辑器，在本包中受限。下文旧版本示例请按当前能力识别结果使用。
+
+The offline review kit disables native Designer operations. It supports schema validation and offline tests. The build limits are not performance guarantees.
+
+## V0.10.0 及更早版本的验证范围
+
+在 `GT37**-WX`、iQ-F 上，`gt_build` 可显式传 `plan.page_creation={"method":"reference"}`。新向导工程使用自己的空白首页新增基本页。含窗口页时还要在 `page_creation.window_source` 提供可信的同型号空白 GTY 路径和 SHA-256。源文件须仅含无标题 B-1 和全屏 W-1。目标页号、标题、控件和切换目标均由调用方提供。禁止隐式使用其他工程。详见[建页与复核](MANUAL-0.10.0.md)。
+
+开发服务已验证 B-1、B-10、W-101、W-102 的四页导航样例，核对了全部 8 个固定切换、20 条 UDP明朝字体状态和两个 1280×800 窗口。建页后和冷开后分别读取画面表。原厂检查为零错误、零警告。无外部来源直接新建 W 页、窗口运行时反馈及完整业务流程仍待验证。
+
+`gt_build` 支持可选的 `plan.empty_template`。调用方显式提供可信空白 GTY 的绝对路径、SHA-256、完整页表和控件清单。正式执行在临时副本上核对机型、画面树、活动页、窗口尺寸、PLC 类型及原厂对象数。已存在控件时停止，不清空源工程。普通新建流程仍独立保留。
+
+原厂中文 1.411 在 `GT37**-X` 的 B-1 / W-1 双页和 `GT37**-WX` 的 B-1 至 B-4 四基本页通过了兼容样例。逐项核对切换目标、OFF / ON 文字及字体、D 地址和尺寸。普通文字和开关使用 UDP明朝，数值及字符串控件在单独的兼容清单上指定 UD明朝。另已验证全局重叠窗口 1 控制字、32 位实数显示（0 或 2 位小数）、int16 与 Unicode 字符代码。完整两基本页加两窗口页的从零构建、按页 PLC 叠加窗口及反馈、REAL 字序、UStr 及输入事务仍待验证。
+
+[显式属性](MANUAL-0.9.98.md)与[离线复核](MANUAL-0.10.0.md)在 Lite、Standard 和 Full 中共用。`gt_build` 预检传原清单与 `evidence_receipt={path,sha256}` 可重算引用建页或空页模板构建的原厂导出、检查及回执。仅核对证据一致性，不启动原厂。
+
+`gt_build` 预检可传 `screen_export` 和 `object_export` 在本地对照原厂 CSV，返回画面差异与对象字段差异。核对证据不需要启动编辑器。详见[接口说明](MANUAL-0.9.99.md)及[生成 Skill 握手文档](HMI-SKILL-HANDSHAKE.md)。
+
+The development service created two numbered basic screens in a new GT37**-WX project. A separate four-screen test used one explicitly supplied empty window from a matching GTY file. All eight switch targets were checked after reopening. The review ZIP checks the plan, project digest, screen and object exports, and native report without launching Designer. Runtime behavior and the full machine application remain unverified.
+
+离线工程操作不连接 PLC 或触摸屏。读取部分文件和解析 CSV 无需编辑器。绘图、检查及部分导出仍会启动原厂图形程序。工作区修复只允许在独立的非交互窗口站执行，禁止使用 WinSta0 下的隐藏桌面。旧版安装和已启动的客户端不会自动获得这项修复。
+
+调用 `gt_status(isolation_probe=true)` 可单独检查后台环境。探针不启动 GT，不操作鼠标、键盘或剪贴板。普通任务与专用剪贴板任务均须返回 `station_visible=false`、`input_desktop=false`、`child_verified=true` 和 `window_enumeration=true`。探针不验证原厂编辑器功能及远控行为。遇到 `ISOLATION_BLOCKED` 时停止，禁止切换前台或改用旧程序重试。
+
+## 0.9.87 工程构建与复核历史记录
 
 新增多列共享注释、简单注释显示、六种动作、OFF 条件、安全等级、静态画面调用、窗口尺寸和原生位图导入。新建每页最多 128 项，合计最多 160 项。用 `gt_check(mode="communication")` 读取保存的通信配置。图元维护可传 `protected_images`。详见[操作说明](MANUAL-0.9.87.md)。
 
@@ -106,7 +251,7 @@ Windows x64，CPython 3.12 x64，MCP stdio。使用原厂功能需有匹配的 G
 
 修复 CSV 长路径回读截断。gt_gtx_patch 与 gt_modify 的配色后台任务提供调用编号和阶段计时。即使 MCP 请求正常返回也要检查 ok。失败时保留 call_id、stage 和 error_code，按 hint 处理，避免更换入口重复写入。[历史适配范围](V0.8.3-PLAN.md)。
 
-使用完整离线包升级，解压到新的可写目录后执行 `.\Upgrade.ps1 -From 'D:\原安装目录'`。按生成的配置切换客户端，重连后用 gt_status 验证 0.9.87。无需给其他智能体提供客户工程或测试脚本。
+评审包单独安装到新目录，重连后用 gt_status 验证 0.9.96 及 offline_only。保留旧客户端配置，不覆盖正在使用的服务。无需给其他智能体提供客户工程或测试脚本。
 
 ### 型号与分辨率
 
@@ -298,10 +443,9 @@ GOT2000 的合并检查及跨页布局在原厂检查面板就绪后继续，等
 | 返回的 execution | 适用任务 | 桌面及剪贴板 |
 |---|---|---|
 | offline | GTW 的 gt_project_export | 不启动编辑器 |
-| private_desktop | 原厂检查、对象导出、新增画面、移动和点动修改 | 独立桌面，Windows 作业对象禁止切换桌面及读写用户剪贴板 |
-| private_window_station | GTX 共享注释、复制控件、GTX 属性写入、跨页批量布局、原厂截图 | 独立窗口站、桌面和剪贴板 |
+| private_window_station | 新建、检查、对象导出、修改、迁移、截图等编辑器任务 | 每阶段单独建立不可见窗口站、非输入桌面及受控作业。需要剪贴板的阶段仅能使用站内剪贴板，其他阶段禁止读写 |
 
-编辑器任务在本 Windows 会话内串行运行。并发请求收到忙碌提示。独立环境无法初始化、原厂对话框未识别、任务取消或超时会停止本次工作进程，禁止自动退回前台。默认超时为 180 秒，跨页批量布局每项另加 2 秒，属性写入每项或预览每页另加 6 秒（最多另加 384 秒），客户端超时也会影响调用。原厂任务在输出文件所在卷暂存结果，通过核验后才改名，不覆盖已有文件。返回的 `elapsed_seconds` 包含创建后台环境的时间。若明确要求打开可见窗口，使用 `gt_open_copy` 并传 `allow_foreground=true`。
+编辑器任务在本 Windows 会话内串行运行。并发请求收到忙碌提示。独立环境无法初始化、原厂对话框未识别、任务取消或超时会停止本次工作进程，禁止自动退回前台。默认超时为 180 秒，跨页批量布局每项另加 2 秒，属性写入每项或预览每页另加 6 秒（最多另加 384 秒），客户端超时也会影响调用。原厂任务在输出文件所在卷暂存结果，通过核验后才改名，不覆盖已有文件。返回的 `elapsed_seconds` 包含创建后台环境的时间。不允许回退到用户窗口站。
 
 后台选中控件使用定向发送给副本画布的 Tab 消息和坐标栏回读。每次定位最多查找 512 次或 18 秒，遇到重复序列会提前停止。复杂画面可能耗时较长。GOT1000 短距离平移采用方向键逐步移动，合计上限 128 像素，其他调整使用坐标栏。矩形重复、画布缩放不符、隐藏对象、组合对象、长距离或尺寸修改等情形需要另行验证。操作结束后仍需检查对象编号、脚本和安全相关绑定。
 
@@ -422,7 +566,7 @@ test_native.py 使用本机 MXF 测试数据验证直接读取、预览、冲突
 ```
 
 无 BOM 的非 UTF-8 文件请按来源指定 gb18030 或 cp932 等编码。分隔符可手动指定。CSV 重写可能改变引号格式，导入前应在测试副本上检查列、编码与换行。
-7. gt_open_copy 仅在用户要求前台打开时使用，接受 path、destination 和 allow_foreground=true，支持单文件 GTW、GTX、GTY。会新建副本并启动原厂软件，可能显示对话框。返回进程号仅表示已发出启动请求。
+7. 工作区保留 gt_open_copy 兼容入口，前台打开已禁用。传 allow_foreground=true 也不会复制或启动工程。
 
 ## 验证范围
 
@@ -477,7 +621,7 @@ codex mcp add gt_designer3 -- "$PWD\.venv\Scripts\python.exe" -X utf8 "$PWD\serv
 - `auto_route=true` 根据显式字段选择路径。普通「图形颜色」沿用组粘贴，其他支持的属性走原位路径。不可与 `in_place` 同传。Full 的 `gt_gtx_patch` 直接使用 `in_place=true`，正式提交须指定新目录。
 - 先看 `ready`。为 false 时查看 `items`、`blockers`，不得重复或自动放宽警告。为 true 且已获授权时，按 `next_tool` 和 `next_args` 发送正式请求。只读预检不会验证每个编辑窗口。
 - 默认要求零错误和零警告。`allow_existing=true` 仅允许非目标画面既有 GT_W00001 和 GT_W00002。仅限原位操作，另显式启用 `allow_unrelated=true` 可允许同页其他对象的 GT_W00001，需唯一编号、类型、矩形及报告内容吻合。目标自身、无法归属或同页重叠均拦截。写入前后全部检查项含重复次数必须一致。
-- 核对 `receipt.json` 中的 `verified.changes`、`native_records`、`calibration`、`shared_tables_verified`、`restored_font_groups`、`jpeg`、`cold_reopen`。用工具返回的 `elapsed_seconds` 看单次执行耗时，`edit_steps` 和 `steps` 分别记录独立桌面编辑和独立窗口站核验。
+- 核对 `receipt.json` 中的 `verified.changes`、`native_records`、`calibration`、`shared_tables_verified`、`restored_font_groups`、`jpeg`、`cold_reopen`。用工具返回的 `elapsed_seconds` 看单次执行耗时，`edit_steps` 和 `steps` 分别记录独立窗口站中的编辑与复核。
 
 #### GTY 布局
 

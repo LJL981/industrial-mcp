@@ -284,11 +284,9 @@ def interact(w, rows, edits, previous, readers, metrics):
 def edit(path: str, expected_sha256: str, changes: list[PropertyChange],
          allow_existing: bool=False, allow_unrelated: bool=False):
     """Internal job. Only the station worker can publish a verified candidate."""
-    from gt_background import location
     import os
     import tempfile
-    gt.require_private()
-    require(location()[1]==os.environ["GT_MCP_STATION"], "仅在禁止剪贴板的独立桌面执行")
+    gt.require_private(blocked=True)
     validate(changes)
     root = Path(tempfile.gettempdir())
     tmp = root/("G3"+uuid4().hex[:8]+".GTX")

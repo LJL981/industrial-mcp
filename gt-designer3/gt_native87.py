@@ -41,7 +41,7 @@ def communication(w):
     return result
 
 
-def inspect_network(path:str,expected_sha256:str,pid:int=0):
+def inspect_network(path:str,expected_sha256:str,pid:int=0,screen_switch:bool=False):
     from pathlib import Path
     from tempfile import TemporaryDirectory
     from gt_fast import session
@@ -50,13 +50,18 @@ def inspect_network(path:str,expected_sha256:str,pid:int=0):
     src=Path(path)
     raw=src.read_bytes()
     require(digest(raw)==expected_sha256 and src.suffix.lower() in (".gtx",".gty"),"工程指纹或系列不符")
+    require(not screen_switch or src.suffix.lower()==".gty","画面切换设置仅读 GTY")
     with TemporaryDirectory(ignore_cleanup_errors=True) as folder:
         tmp=Path(folder)/("G387ab210"+src.suffix)
         tmp.write_bytes(raw)
         with preserve(tmp),session(tmp,"") as w:
-            result=communication(w)
+            if screen_switch:
+                from gt_switching import read
+                result=dict(screen_switch=read(w))
+            else:
+                result=dict(communication=communication(w))
         require(tmp.read_bytes()==src.read_bytes()==raw,"读取期间工程发生变化")
-    return dict(communication=result,source_sha256=expected_sha256,source_unchanged=True,online=False)
+    return dict(**result,source_sha256=expected_sha256,source_unchanged=True,online=False)
 
 
 def call_window(w,v,item):

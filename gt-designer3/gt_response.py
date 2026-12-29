@@ -50,7 +50,10 @@ def _summary(data):
                    "navigation", "verification", "counts", "address_check", "timing_summary",
                    "check_evidence", "authorization_required") and isinstance(value, dict):
             out[key] = _summary(value)
-        elif isinstance(value, (dict, list)) and len(_json(value)) > 280:
+        elif isinstance(value, (dict, list)) and (len(value)>140 or
+                (key=="engineering" and isinstance(value,dict) and "geometry" in value and
+                 isinstance(value["geometry"],dict) and len(value["geometry"].get("boxes",()))>10)
+                or len(_json(value)) > 280):
             out[key + "_count"] = len(value)
             if key == "next_args":
                 out["next_args_in_file"] = True
@@ -84,13 +87,34 @@ def _limited(data, args, text, budget):
             (base[key] if key else base)["items"] = []
     length = max((len(group["items"]) for group in pages.values()), default=0)
     reserve = min(budget // 2, 1200) if length else 0
-    if len(_json(base)) > budget - reserve:
+    if (not pages and len(text)>budget) or len(_json(base)) > budget - reserve:
         base = _summary(base)
+        # A larger capability catalogue should not evict a small timing interval.
+        if "timing_delta" in data and not pages:
+            interval=dict(base,timing_delta=data["timing_delta"])
+            if len(_json(interval))<=budget-100:
+                base=interval
+        if "timing_summary" in data and not pages:
+            for key in ("timings", "check_timings"):
+                if key in data and key not in base:
+                    detail=dict(base, **{key:data[key]})
+                    detail.pop(key+"_count",None)
+                    if len(_json(detail))<=budget-100:
+                        base=detail
+        if "build_capabilities" in data and "build_capabilities" not in base:
+            compact={s:{k:v for k,v in caps.items() if k!="engineering"}
+                     for s,caps in data["build_capabilities"].items()}
+            detail=dict(base,build_capabilities=compact,engineering_in_file=True)
+            if len(_json(detail))<=budget-100:
+                detail.pop("build_capabilities_count",None)
+                base=detail
     if len(_json(base)) > budget - 100:
         # Unusually large metadata. Never pass a partial write plan as next_args.
         keys = ("ok state error_code retryable ready dry_run delivery_ready verification "
+                "executable stage_exports_consistent isolation_suspension native_limit_counts geometry_summary comparison_summary execution_conditions native_limits_count offline_only native_build native_session_ready blocker_counts "
+                "build_origin created_pages external_window_source template_checked source_unchanged consistent checks_clean receipt_sha256 "
                 "service_ms timing_file timing_sha256 mismatch_count stage dispatched write_attempted field csv_failure startup_phase startup_wait startup_stats preview_ms timing_summary timing_delta "
-                "call_id checks authorization_required check_evidence "
+                "call_id incident_id cache_source build_trace checks authorization_required check_evidence "
                 "review_required review_count unexpected_fields actual_changes planned_changes "
                 "native_passed plan_matched evidence_complete outline_unconfirmed cold_reopen errors warnings blockers_count verification_scope "
                 "next_args_in_file total match_status next_offset task_id "

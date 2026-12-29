@@ -38,6 +38,8 @@ class BlockedCheck(IsolatedAsyncioTestCase):
         self.enterContext(patch.object(gt_prepared, "_entry", None))
         self.enterContext(patch.object(bg, "JOB_LOCK", "Local\\GTTest_"+uuid4().hex))
         self.enterContext(patch.object(bg, "_job", self.fake_job))
+        self.enterContext(patch.object(bg, "supervisor_session", return_value=(0,0)))
+        self.enterContext(patch.object(bg.InputGuard,"sample"))
         wait = bg.event.WaitForSingleObject
         self.enterContext(patch.object(bg.event, "WaitForSingleObject",
                                        side_effect=lambda h,t: bg.wc.WAIT_OBJECT_0 if h==42 else wait(h,t)))
@@ -61,7 +63,7 @@ class BlockedCheck(IsolatedAsyncioTestCase):
         return [], counts, folder/"objects.csv", report
 
     @contextmanager
-    def fake_job(self, folder, station):
+    def fake_job(self, folder, station, *, monitor=None):
         self.assertTrue(station)
         self.worker_dir = folder
         audit = folder/"inspection"
@@ -76,6 +78,8 @@ class BlockedCheck(IsolatedAsyncioTestCase):
             (folder/"preflight_check.csv").write_bytes(native_csv(self.issues[::-1]))
         if self.changed_source:
             self.source.write_bytes(b"changed")
+        from test_background import mock_proof
+        result["isolation"]=mock_proof(station)
         (folder/"out.json").write_text(json.dumps(dict(result=result)), encoding="utf8")
         yield 42
 

@@ -99,7 +99,7 @@ class V0987(unittest.TestCase):
         with self.assertRaises(ValueError):bitmap_bytes(bytes(900),0,16,16)
 
     def test_never_use_input_desktop(self):
-        with patch.dict(bg.os.environ,GT_MCP_STATION="GTMCP_test"),patch.object(bg,"location",return_value=("WinSta0","GTMCP_test")),patch.object(bg,"_protected_desktop",return_value=True),patch.object(bg,"non_input_desktop",return_value=False):
+        with patch.dict(bg.os.environ,GT_MCP_STATION="GTMCP_test"),patch.object(bg,"location",return_value=("WinSta0","GTMCP_test")),patch.object(bg,"non_input_desktop",return_value=False):
             for arg in (False,True):
                 with self.assertRaises(RuntimeError):bg.require_private(arg)
 

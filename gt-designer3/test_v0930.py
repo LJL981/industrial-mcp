@@ -71,7 +71,7 @@ class CompactReplies(Fixtures, TestCase):
              patch.object(layout_gt, "editor", return_value=(2000, None)), \
              patch.object(layout_gt.active_gt, "windows", return_value=[]), \
              patch.object(layout_gt.active_gt, "owners", side_effect=[[], [17]]), \
-             patch.object(layout_gt.subprocess, "Popen") as launch, \
+             patch.object(layout_gt, "start_editor") as launch, \
              patch.object(layout_gt, "main_window", return_value=42), \
              patch.object(layout_gt.gui, "GetWindowText", return_value="private_title"), \
              patch.object(layout_gt, "pause_until", side_effect=once), \

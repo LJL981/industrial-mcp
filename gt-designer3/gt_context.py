@@ -58,6 +58,9 @@ def error(exc):
     if isinstance(exc, RuntimeError) and csv_failure:
         data["csv_failure"] = dict(table=csv_failure[1], step=csv_failure[2])
         data["hint"] = "保留本次回执，检查隔离界面的 CSV 导出步骤，勿反复刷新或切换前台"
+    build_trace=getattr(exc,"build_trace",None)
+    if build_trace:
+        data["build_trace"]=build_trace
     trace = getattr(exc, "patch_trace", None)
     if trace:
         data.update(trace)
@@ -81,6 +84,9 @@ def _error(exc):
         if exc.startup_wait:
             info["startup_wait"] = exc.startup_wait
         return info
+    if isinstance(exc, gt_background.IsolationError):
+        return dict(ok=False,error_code="ISOLATION_BLOCKED",retryable=False,message=str(exc),
+                    hint="隔离保护触发，核对 build_trace 的阶段、输入采样及回收状态，禁止重试或切换前台")
     if isinstance(exc, gt_background.BackgroundBusy):
         return dict(ok=False, error_code="BUSY", retryable=True, message=str(exc),
                     dispatched=False, hint="等待当前后台任务完成")

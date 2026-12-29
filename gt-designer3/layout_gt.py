@@ -8,8 +8,7 @@ import win32gui as gui
 import win32con as wc
 import win32process
 import active_gt
-from gt_background import EditorStartTimeout, require_private
-import subprocess
+from gt_background import EditorStartTimeout, IsolationError, require_private, start_editor, check_editor_window
 import re
 from native_gt import APP
 
@@ -76,14 +75,18 @@ def geometry(hwnd):
     return [readtext(h) for h in fields(hwnd)]
 
 
-def main_window(pid):
+def main_window(pid, *, pending=False):
     matches=[]
     def check(hwnd,_):
         if win32process.GetWindowThreadProcessId(hwnd)[1]==pid and active_gt.TITLE.match(gui.GetWindowText(hwnd)):
             matches.append(hwnd)
         return True
     gui.EnumWindows(check,None)
-    return only(matches)
+    if pending and not matches:
+        return None
+    hwnd=only(matches)
+    check_editor_window(hwnd,pid)
+    return hwnd
 
 
 def canvas(hwnd,screen):
@@ -158,6 +161,7 @@ class EditWindow:
         self.guard()
 
     def guard(self):
+        require_private()
         # GOT1000 releases GTW after extracting it. Only trust our own live process
         # launched with the unique working filename, never attach via a title alone.
         if self.series==1000:
@@ -318,7 +322,7 @@ def open_private(path,screen,*,report_ready=False):
     launcher=MELSOFT/'GTD3 Startup/GTD3_Startup.exe' if series==2000 else exe
     if active_gt.owners(path):raise RuntimeError('已在使用测试文件')
     before={item['pid'] for item in active_gt.windows(path.parent)}
-    proc=subprocess.Popen([launcher,path],cwd=launcher.parent,stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+    proc=start_editor(launcher,path)
     wait = "file_owner"
     started=time.monotonic()
     polls=0
@@ -471,13 +475,30 @@ def fill_screen(pid,n,title):
         raise RuntimeError('新建画面标题不匹配')
 
 
-def confirm_dialog(h,yes=True):
+def confirm_dialog(h,yes=True,*,fast=False):
     btn=child(h,'Button',1 if yes else 2)
     if readtext(btn)!=('确定' if yes else '取消') or not gui.IsWindowEnabled(btn):
         raise RuntimeError('对话框按钮不匹配')
-    gui.PostMessage(btn,wc.BM_CLICK,0,0)
-    pause_until(lambda:not gui.IsWindow(h),6)
-    time.sleep(.22)
+    if fast:
+        pid=win32process.GetWindowThreadProcessId(h)[1]
+        check_editor_window(h,pid)
+        require_private()
+        gui.PostMessage(gui.GetParent(btn),wc.WM_COMMAND,gui.GetDlgCtrlID(btn),btn)
+    else:
+        gui.PostMessage(btn,wc.BM_CLICK,0,0)
+    try:
+        pause_until(lambda:not gui.IsWindow(h),6,interval=.02 if fast else .12)
+    except RuntimeError as exc:
+        if not fast:raise
+        details=[]
+        def inspect(handle,_):
+            if win32process.GetWindowThreadProcessId(handle)[1]==pid and shown(handle) and gui.GetClassName(handle)=="#32770":
+                details.append((gui.GetWindowText(handle),gui.IsWindowEnabled(handle),
+                                [gui.GetDlgCtrlID(t) for t in children(handle,"Button")][:8]))
+            return True
+        gui.EnumWindows(inspect,None)
+        raise RuntimeError(f"属性确认未完成，当前对话框 {details[:4]}") from exc
+    time.sleep(.055 if fast else .22)
 
 
 def bit_action(w,rect,zoom,old,new=None):
@@ -745,7 +766,7 @@ def _option_command(w,btn,kind,command):
         # Under load Windows may consume Enter while completing an animated
         # popup. Only a still-tracking, unchanged popup can receive its mnemonic.
         # Neither command is sent to the editor frame or to the Save As dialog.
-        deadline=time.monotonic()+1.35
+        deadline=time.monotonic()+2.0
         while time.monotonic()<deadline:
             if not gui.IsWindow(menu) or not shown(menu):return
             time.sleep(.06)

@@ -30,7 +30,7 @@ def preflight(plan):
             if i.image and not i.expected_native_sha256:
                 issues.append(dict(field="native_bitmap_digest",screen=page.screen,x=i.x,y=i.y,status="review_required"))
             capabilities.append(dict(screen=page.screen,x=i.x,y=i.y,kind=i.kind,
-                native_command=COMMAND[i.kind],fields=list(inputs),status="supported",
+                native_command=COMMAND[i.kind],fields=list(inputs),status="schema_accepted",
                 verify_after_save=["security","figures"] if i.kind.endswith("开关") else []))
     return dict(operation="build",series=plan.series,capabilities=capabilities,
                 unresolved=issues,delivery_ready=False,verification="preflight",ready=True)

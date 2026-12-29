@@ -15,6 +15,8 @@ from gt_visual import Drawing, Maintenance
 from gt_maintenance import ProtectedImage
 from gt_layers import Layer
 from gt_builder import Plan
+from gt_plan_review import BuildReview
+from gt_contracts import Frame, ObjectExport, compare_export, engineering_preflight, native_constraints
 from gt_migration import Conversion
 from gt_context import Store, Problem, error
 from gt_patch_native import PropertyChange
@@ -132,11 +134,31 @@ def register(app, profile):
         return {k:row[k] for k in keys}
 
     @expose
-    async def gt_build(plan: Plan | Conversion, dry_run: bool=True, output: str="") -> dict[str, object]:
-        """mode=convert 使用原厂向导从 GTX 另存 GTY。指定 project_id、model、width、height、scaling=fit/keep 和 scale_windows。省略 mode 从零新建。GT25**-W 800×480 轮廓黑体或 GT37**-WX 1280×800、GT37**-X 1024×768、GT37**-FH 1920×1080 微软雅黑或 UD黑体。首屏 B-1。先预检，正式调用指定新目录。离线 GB/GD/M/D/X/Y，禁止写入 X。位开关的 lamp_device、visible_when_on、enabled_when_on 分别指定反馈、显示和操作允许位。开关 action 指定单一动作。visible_when_off、enabled_when_off 与同类 ON 条件互斥。groups 定义多列共享注释，注释显示传 group/comment。画面调用 target 指向 W 页，可指定 W 页尺寸。位图传 image/image_sha256 和尺寸。单页最多128项。看 unresolved 和 delivery_ready。"""
+    async def gt_build(plan: Plan | Conversion, dry_run: bool=True, output: str="", task_id: str="", resume: bool=False,
+                       comparison: Annotated[BuildReview | None, Field(description="仅离线预检。baseline 原清单、before_save_windows 与 cold_windows 调用方提供的按页配置。")] = None,
+                       samples: Annotated[list[Frame] | None, Field(max_length=32, description="仅限新建预检。按顺序传原始16位字 words 和可选 bits，无设备连接。")] = None,
+                       object_export: Annotated[ObjectExport | None, Field(description="仅预检，可对照已导出的原厂对象 CSV，传本地绝对路径与 SHA-256。")] = None,
+                       before_save_export: Annotated[ObjectExport | None, Field(description="仅建页预检。保存前对象 CSV 的 path 和 sha256，与 object_export 的冷开表成对核对，不接受同一文件。")] = None,
+                       evidence_receipt: Annotated[ObjectExport | None, Field(description="仅离线复核空页模板、引用建页或独立建窗构建。传原清单及本地 receipt.json 的 path 和 sha256，校验同目录工程和 4 或 5 份 CSV。")] = None,
+                       screen_export: Annotated[ObjectExport | None, Field(description="仅预检。原厂全部画面 CSV 的 path 与 sha256，核对画面号、类型、标题。")] = None) -> dict[str, object]:
+        """engineering.page_creation_plan 列出每页来源、尺寸及 fixed_switches 的目标、动作和两状态。engineering.cold_readback 按页列出另需冷开读取的属性目标。grouped 表示可合并遍历，不能据此宣称原厂通过。position_object 标识另验的叠加位置，遇到时另记 position_step。预检 engineering.repeated_layouts 按第 22.7 节对照同页等距对象与各地址差值，dispatch=false，不执行复制。groups 的 members 逐项列出地址，count_including_source 含源项。comparison.input_confirmation 用 samples 的系统信号 2-1、1-1 各自 b4 和数值输入编号核对用户 ID 与复位，不证明 PLC 保存。comparison.screen_scripts 核对独立目录的 TXT、画面绑定和最新八字脚本历史，不能证明实际反馈。comparison.copy_trial 传 source_export 和 batches 中的 screen、source_items，另传 object_export 检查复制后新增项和未动项。传对象表后看 export_comparison.sequence_comparison 或 stage_comparison 各阶段的 sequence_comparison。unknown 未证实。建页对象表和回执复核的 row_identity 统计主记录、子记录、无 ID 文本及同页 ID、坐标冲突，unique 不表示允许编辑。dynamic.items 的 unicode_capacity 按样本分别核对 UTF-16 字数和半角显示位数，字体和运行效果另验。建页时 gt_task.message 显示页内序号，冷开属性故障看 cold_text、cold_input 和画面号。按机型看 page_creation.reference_switch.verified_targets 和 pending_targets 逐项判定 B/W、native.verified_sizes 与 reference_controls.verified_kinds。未验证的目标、尺寸或控件单独列入 native_limits。writer_available 只说明适配范围，执行仍需 executable=true。comparison 只用于 dry_run。baseline 按页号、序号对照原清单和绑定角色。before_save_windows 与 cold_windows 对照两阶段按页叠加配置。captures 为各页 PNG 的 screen/path/sha256，reedit_export 是另一次对象 CSV，均不证明来源。measures 按 screen/item 指定全角像素宽度、行高和容量。samples 可传 time_ms、base、words 和 bits，按原始值解码，区分完成、取消、应答、超时。字符串的 words 含终止符，offset_words 和 reserved_words 单项计，stride_words 为索引步长。结果见 engineering.comparison、dynamic 和 samples。comparison.sample_orders 对仅显示格式的 REAL 逐项指定 screen、item、device 和 word_order，仅供 samples 读数。window_layout 的 cross_page_touches 核对窗口内对象与基本页控件之间的相交。page_creation.method=native 用于无外部来源的独立建窗，native_window_pending 时禁止执行。预检看 geometry_summary 和 engineering.geometry。width_risk_count 统计 GTY 数据控件字宽取整风险，boxes 的 width_hint 仅供核对，含逐项边界与相交，MCP 不调整排版。execution_conditions 区分清单、路径及执行环境。字开关除核对控件类型外还须检查 reference_controls.word.verified_values，word_constant_pending_native 表示该常数未通过实测。引用建页的字开关、点动位开关和位指示灯需显式尺寸，支持 UD明朝、UDP明朝离线对照。reference_switch_pending_native 和 reference_control_pending_native 表示尚未通过隔离实写，禁止执行。before_save_export 与 object_export 可传两份不同的保存前、冷开对象 CSV 及各自摘要，结果见 engineering.stage_comparison，不证明原厂运行。plan.page_creation 可显式传 method=reference，在 GT37**-WX、iQ-F 新工程中从空白 B-1 增加基本页。reference 的 W 页须同时传 page_creation.window_source={path,sha256}，可信同机型空白 GTY 仅含无标题 B-1 和全屏 W-1。只支持 1280×800 窗口。禁止混用 empty_template、复制、恢复或编辑。evidence_receipt 传原建页或模板清单、receipt.json 的 path 及 sha256，在 dry_run 时离线核对同目录工程与全部 CSV，不重开工程，结果见 evidence_review。plan.screen_switch 仅设置全局重叠窗口1控制字，按 before=GD101 原值校验。不得代替 PLC 反馈或叠加窗口。ready 仅代表静态清单有效。executable=false 时不写。GTY 新对象路径支持 GT37**-WX、iQ-F、空标题 B-1 的默认 D 地址数值和字符串（UD明朝）及固定返回 B-1 的切换开关（UDP明朝）。超出范围看 native_limits。overlays 可用 configuration_only=true 明确只配置叠加窗口1，限 GT37**-WX 建页、一个基本页、原点、关闭值 0、D 控制字和全部窗口目标。原厂配置证据见 overlay_configuration，反馈字仍仅供预检。item.string_spec 和 number_spec 声明字符串和数值属性，samples 可离线核对原始字。GTY 数值显示 number_spec 可传 format=int16，或 format=REAL、display_only=true、decimals=0 或 2。字符串 item.character_code=Unicode 仅设置字符代码。建页的 Unicode 字符串显示可同时声明 string_spec，限 utf-16-le、direct、零偏移、words=display_digits，reserved_words 包括保留空间。PLC 终止规则另验。建页的 Unicode 字符串显示可另传 display_digits=1 至 64，须指定宽高，宽度为显示位数的整数倍，每位监视一个 D 字。建页的数值输入可显式声明 number_spec.input_configuration=permit_and_notify，REAL、decimals=2，M 许可位 enabled_bit、写入结束 ON 位 complete_bit，completion_source=got_event。核对 input_settings，PLC 应答和量程另验。其余高级声明看 engineering 和 blockers。offline_only=true、native_session_ready=false 或 native_build=wizard_blocked 时停止原厂操作。mode=convert 使用原厂向导从 GTX 另存 GTY。指定 project_id、model、width、height、scaling=fit/keep 和 scale_windows。未传 mode、empty_template 和 page_creation 时使用普通新建。可用 plan.empty_template={path,sha256} 在 GT37**-X/WX、iQ-F 空页 GTY 的副本上写入文本、固定 B/W 切页和默认 D 数据控件。须声明所有页号、标题、窗口尺寸。预检可传 screen_export 和 object_export 对照原厂全部画面及对象 CSV，使用 path 和 sha256。仅查看 engineering.screen_comparison 和 export_comparison，无执行参数。先核实模板可信，正式执行才检查现有页面与零对象，不建页、不清空、不支持恢复。GT25**-W 800×480 轮廓黑体或 GT37**-WX 1280×800、GT37**-X 1024×768、GT37**-FH 1920×1080 支持 UD明朝、UDP明朝、微软雅黑或 UD黑体。可按 item.font 覆盖 plan.font，GTY 原厂数值和字符串下拉框可见 UD明朝和 UD黑体，受检空页适配仅支持 UD明朝。两种明朝默认逐状态核对字名，不要求轮廓。首屏 B-1。先预检，正式调用指定新目录。离线 GB/GD/M/D/X/Y，禁止写入 X。位开关的 lamp_device、visible_when_on、enabled_when_on 分别指定反馈、显示和操作允许位。开关 action 指定单一动作。visible_when_off、enabled_when_off 与同类 ON 条件互斥。groups 定义多列共享注释，注释显示传 group/comment。画面调用 target 指向 W 页，可指定 W 页尺寸。位图传 image/image_sha256 和尺寸。单页最多128项，整单最多1200项。edits 的 copy 可通过 bindings 按 x、y、field、before、after 显式重绑，差异页重新绘制。native_copy=true 对完全相同的基本页启用原生复制，checkpoint_pages 指定保存间隔。用预检 task_id 查询 gt_task。仅原清单和原输出可显式 resume=true 恢复。看 unresolved 和 delivery_ready。"""
         import gt_background
-        from gt_builder import compile_plan,validate
+        from gt_builder import copy_map,native_build_status,requires_fresh_build
+        from uuid import uuid4
+        if comparison is not None and (not dry_run or isinstance(plan,Conversion) or evidence_receipt):
+            raise ValueError("清单和按页读数仅用于新建预检，不接受转换、执行或回执")
+        if before_save_export and (not dry_run or not object_export or isinstance(plan,Conversion)
+                                   or not plan.page_creation or evidence_receipt):
+            raise ValueError("保存前对象表仅支持引用建页预检，须同时传 object_export 且不混用完整回执")
+        if evidence_receipt and (not dry_run or isinstance(plan,Conversion) or not plan.checked_pages
+                                 or samples is not None or object_export or screen_export or task_id or output or resume):
+            raise ValueError("完整证据只接受单独的建页或空页模板预检，不能混合其他参数")
+        if samples is not None and (not dry_run or isinstance(plan,Conversion) or not samples):
+            raise ValueError("原始字采样仅允许非空的新建预检")
+        if (object_export or screen_export) and (not dry_run or isinstance(plan,Conversion)):
+            raise ValueError("对象表与画面表对照只允许新建预检")
         if isinstance(plan,Conversion):
+            if task_id or resume:raise ValueError("跨系列转换不支持构建恢复")
             from gt_migration import validate
             source=store.get(plan.project_id)
             validate(plan,source)
@@ -148,24 +170,103 @@ def register(app, profile):
             if not output.strip():raise ValueError("指定新输出目录")
             return await gt_background.execute("gt_convert",dict(plan=plan,path=source["path"],
                 expected_sha256=source["sha256"],output=output),progress=app.get_context().report_progress,timeout=300)
-        try:
-            plan=compile_plan(plan)
-            counts=validate(plan)
-        except ValueError as exc:
-            if not dry_run:raise
+        if dry_run and (output or task_id or resume):
+            raise ValueError("预检不接受输出路径、任务号或恢复")
+        if resume and requires_fresh_build(plan):
+            reason="引用建页" if plan.page_creation else "空白模板" if plan.empty_template else "控制字任务" if plan.screen_switch else "原厂格式任务"
+            raise ValueError(reason+"不支持恢复，请用新目录重新预检")
+        plan,counts,review,blockers=engineering_preflight(plan,samples,measures=comparison.measures if comparison else (),
+                                            sample_orders=comparison.sample_orders if comparison else ())
+        native=native_build_status(plan.series)
+        limits=native_constraints(plan)
+        if before_save_export:
+            from gt_recheck import compare_stages
+            review["stage_comparison"]=compare_stages(plan,before_save_export,object_export,layouts=review.get("repeated_layouts"))
+        elif object_export:
+            review["export_comparison"]=compare_export(plan,object_export,layouts=review.get("repeated_layouts"))
+        if screen_export:
+            review["screen_comparison"]=compare_export(plan,screen_export,screens=True)
+        if comparison is not None:
+            from gt_plan_review import compare
+            review["comparison"]=compare(plan,comparison,review,(before_save_export,object_export),frames=samples)
+        geometry=review["geometry"]
+        env=dict(native_build=native,native_limits=limits,offline_only=gt_background.offline_only(),
+                 isolation_suspension=gt_background.isolation_suspension(),
+                 geometry_summary={k:geometry[k] for k in ("invalid_count","unknown_count","overlap_count","overlaps_truncated","width_risk_count")},
+                 native_limit_counts=dict(Counter(i["reason"] for i in limits)),
+                 native_session_ready=gt_background.session_readiness())
+        env["execution_conditions"]=dict(plan_valid=not blockers,path_available=not limits,
+                                         session_ready=env["native_session_ready"],offline_only=env["offline_only"],
+                                         review_only=bool(evidence_receipt or object_export or screen_export or comparison or samples))
+        if comparison is not None:
+            comp=review["comparison"]
+            delta=comp.get("baseline",{})
+            roles=delta.get("binding_roles",{})
+            env["comparison_summary"]=dict(incomplete=comp["incomplete_comparisons"],
+                          changed_fields=delta.get("changed_fields"),only_overlays_changed=delta.get("only_overlays_changed"),
+                          missing_bindings=sum(v["count"] for v in roles["missing"]) if roles else None,
+                          extra_bindings=sum(v["count"] for v in roles["extra"]) if roles else None)
+            if "input_confirmation" in comp:
+                env["comparison_summary"]["input_confirmation"]={k:comp["input_confirmation"][k] for k in
+                        ("status","confirmed_cycles","unobserved_user_ids","plc_ack_verified")}
+            if "screen_scripts" in comp:
+                env["comparison_summary"]["screen_scripts"]={k:comp["screen_scripts"][k] for k in
+                        ("bindings_matched","history_counts","feedback_verified")}
+            if "copy_trial" in comp:
+                env["comparison_summary"]["copy_trial"]=comp["copy_trial"]["status"]
+        if plan.empty_template:
+            env.update(build_origin="empty_template", created_pages=False,
+                       template_sha256=plan.empty_template.sha256, template_checked=False,
+                       pending_checks=["display","pages_and_titles","window_sizes","zero_objects","communication"])
+        elif plan.page_creation:
+            window=plan.page_creation.window_source
+            from gt_page_creation import origin
+            env.update(build_origin=origin(plan),external_window_source=bool(window),
+                       window_source_sha256=window.sha256 if window else None,
+                       planned_additions=[p.screen for p in plan.pages[1:]],created_pages=False,
+                       pending_checks=["wizard_blank","screen_delta","zero_objects","cold_inventory"]+
+                                      (["window_source"] if window else []))
+        if plan.screen_switch:
+            env["screen_switch"]=dict(scope="project",configuration_verified=False,
+                                      runtime_feedback_verified=False,**plan.screen_switch.model_dump())
+        if before_save_export:
+            env["stage_exports_consistent"]=review["stage_comparison"]["consistent"]
+        if blockers:
             return dict(ok=False,ready=False,delivery_ready=False,state="blocked",native_check=False,
                         series=plan.series,operation="build",verification="blocked",error_code="INVALID_PLAN",
-                        blockers=[str(exc)[:500]],message=str(exc)[:500],retryable=False)
+                        blockers=blockers,blocker_counts=review["blocker_counts"],engineering=review,
+                        executable=False,dispatched=False,**env,**counts,
+                        message="工程预检阻断，核对 blockers 中的属性及支持依据",retryable=False)
+        if evidence_receipt:
+            from gt_recheck import review as recheck
+            proof=recheck(plan,evidence_receipt)
+            if plan.page_creation:
+                env.update(created_pages=proof["created_pages"],pending_checks=[])
+            return dict(state="reviewed",verification="offline_evidence",native_check=False,ready=False,
+                        delivery_ready=False,executable=False,dispatched=False,evidence_review=proof,
+                        consistent=proof["consistent"],checks_clean=proof["checks_clean"],**counts,**env)
+        executable=not env["offline_only"] and env["native_session_ready"] and not limits and not env["execution_conditions"]["review_only"]
         if dry_run:
-            if output:
-                raise ValueError("预检不接受输出目录")
+            task_id="B"+uuid4().hex[:24]
             from gt_acceptance import preflight
-            return dict(state="validated",native_check=False,**preflight(plan),**counts,next_tool="gt_build",
-                        next_args=dict(plan=plan.model_dump(exclude_defaults=True),dry_run=False))
+            result=dict(state="validated",native_check=False,task_id=task_id,copy_sources=copy_map(plan),
+                        executable=executable,engineering=review,**env,**preflight(plan),**counts)
+            if executable:
+                result.update(next_tool="gt_build",next_args=dict(plan=dict(plan.model_dump(exclude_defaults=True),
+                    requirements=plan.requirements.model_dump(exclude_none=True)),task_id=task_id,dry_run=False))
+            return result
+        if limits:
+            return dict(ok=False,ready=False,executable=False,dispatched=False,delivery_ready=False,
+                        verification="blocked",native_check=False,state="blocked",**env,
+                        error_code="UNSUPPORTED",message="隔离路径存在已知限制，请核对 native_limits",retryable=False)
+        if not executable:
+            raise gt_background.IsolationError("当前为离线评审、输入会话不可用或向导受阻，未启动构建")
         if not output.strip():
             raise ValueError("指定新输出目录")
-        return await gt_background.execute("gt_build",dict(plan=plan,output=output),
-                                           progress=app.get_context().report_progress, timeout=120+counts["objects"]*6+counts["screens"]*3)
+        from gt_build_jobs import run,build_deadline
+        if resume and not task_id:raise ValueError("恢复需要原 task_id")
+        return await run(plan,output,task_id or "B"+uuid4().hex[:24],resume,
+                         app.get_context().report_progress,build_deadline(plan,counts))
 
     @expose
     async def gt_project_info(path: str) -> dict[str, object]:
@@ -410,7 +511,7 @@ def register(app, profile):
 
     @expose
     async def gt_check(project_id: str, resume: bool=False,
-                       mode: Literal["native","summary","navigation","addresses","input","outside","capabilities","editable","text_metrics","languages","inventory","manifest","clearance","coverage","visual_inventory","object_inventory","asset_inventory","state_inventory","communication","window_instances"]="native",
+                       mode: Literal["native","summary","navigation","addresses","input","outside","capabilities","editable","text_metrics","languages","inventory","manifest","clearance","coverage","visual_inventory","object_inventory","asset_inventory","state_inventory","communication","screen_switch","window_instances"]="native",
                        width: int=0, height: int=0, screen: str="", object_id: int=0,
                        offset: int=0, limit: int=20, font: str="", pixel_size: int=0, auto_page: bool=False,
                        min_gap: int | None=None, baseline: str="", changes_only: bool=False,
@@ -420,20 +521,24 @@ def register(app, profile):
                        include_native: Annotated[bool, Field(description="仅 manifest。复用同版本原厂检查与对象表，refresh=true 强制新检查。")]=False,
                        include_languages: Annotated[bool, Field(description="仅 GTX 的 manifest 清单可附共享注释。")]=False,
                        reported_addresses: Annotated[list[str] | None, Field(description="仅 mode=manifest。按原顺序逐项提供待核对的地址，勿预先去重。")]=None) -> dict[str, object]:
-        """communication 从磁盘副本读取原厂连接和端口设置。未知字段为 null，禁用地址并非已启用。state_inventory 查各状态字体及注释引用，无法据字族确认轮廓时标为 null。object_inventory 查对象摘要 key 和整页 page_keys，asset_inventory 查图片实例。window_instances 查窗口引用、影响页及占位尺寸，可传 baseline 对照全工程。visual_inventory 查询原生图元候选及外观能力。默认原厂检查。manifest 可传 include_native=true 合并原厂检查。refresh 强制新检查，receipt 为历史回执。manifest 导出完整 CSV、JSON、哈希与统计，output 可传新本地目录，GTX 可 include_languages=true，reported_addresses 传逐个地址的完整清单核对遗漏、多余和重复。EDITOR_START_TIMEOUT 仅在可重试时等待 retry_after_ms 毫秒后按 next_args 显式 resume 一次。clearance 查输入控件，coverage 查所有矩形，须传 min_gap（0 仅相交），baseline 可传旧工程标识，changes_only 过滤未变化项。inventory 汇总地址与跳转，按顶层 next_offset 同步续读。auto_page=true 每类最多1000项。languages 读 GTX 共享注释。text_metrics 自动测直接文本和 GTX 共享注释，language 可选 all/direct/T1/T2，issues_only 只列负余量，baseline 传旧 project_id 对比。font、pixel_size 可省略。summary 概况，navigation 跳转，addresses 地址，input 和 outside 须给宽高，capabilities 单项能力须给画面和编号。editable 批量列 GTX/GTY 原位属性与原值，可用 screen 过滤。"""
+        """screen_switch 读取 GTY 副本中基本画面、重叠窗口和叠加窗口的原厂软元件设置，不含运行状态。communication 从磁盘副本读取原厂连接和端口设置。未知字段为 null，禁用地址并非已启用。state_inventory 查各状态字体及注释引用，无法据字族确认轮廓时标为 null。object_inventory 查对象摘要 key 和整页 page_keys，asset_inventory 查图片实例。window_instances 查窗口引用、影响页及占位尺寸，可传 baseline 对照全工程。visual_inventory 查询原生图元候选及外观能力。默认原厂检查。manifest 可传 include_native=true 合并原厂检查。refresh 强制新检查，receipt 为历史回执。manifest 导出完整 CSV、JSON、哈希与统计，output 可传新本地目录，GTX 可 include_languages=true，reported_addresses 传逐个地址的完整清单核对遗漏、多余和重复。EDITOR_START_TIMEOUT 仅在可重试时等待 retry_after_ms 毫秒后按 next_args 显式 resume 一次。clearance 查输入控件，coverage 查所有矩形，须传 min_gap（0 仅相交），baseline 可传旧工程标识，changes_only 过滤未变化项。inventory 汇总地址与跳转，按顶层 next_offset 同步续读。auto_page=true 每类最多1000项。languages 读 GTX 共享注释。text_metrics 自动测直接文本和 GTX 共享注释，language 可选 all/direct/T1/T2，issues_only 只列负余量，baseline 传旧 project_id 对比。font、pixel_size 可省略。summary 概况，navigation 跳转，addresses 地址，input 和 outside 须给宽高，capabilities 单项能力须给画面和编号。editable 批量列 GTX/GTY 原位属性与原值，可用 screen 过滤。"""
         if auto_page:
             limit = 1000
         if refresh and (mode!="native" and not (mode=="manifest" and include_native) or resume):
             raise ValueError("refresh 仅适用于 native 或 manifest+include_native 新检查，不能与 resume 合用")
         if mode!="manifest" and (output or include_native or include_languages or reported_addresses is not None):
             raise ValueError("output、include_languages 和 reported_addresses 仅用于 manifest。核对地址清单请用 mode=manifest，mode=addresses 仅查询地址。")
-        if mode=="communication":
+        if mode in ("communication","screen_switch"):
             import gt_background
             if resume or screen or offset or baseline or object_id or min_gap is not None or language!="all" or issues_only or changes_only:
-                raise ValueError("communication 只接受完整工程")
+                raise ValueError(f"{mode} 只接受完整工程")
             info=store.get(project_id)
             if info["series"] not in (2000,3000):raise Problem("UNSUPPORTED","仅 GTX/GTY")
-            return await gt_background.execute("gt_network_read",dict(path=info["path"],expected_sha256=info["sha256"]))
+            params=dict(path=info["path"],expected_sha256=info["sha256"])
+            if mode=="screen_switch":
+                if info["series"]!=3000:raise Problem("UNSUPPORTED","画面切换设置仅读 GTY")
+                params.update(screen_switch=True)
+            return await gt_background.execute("gt_network_read",params)
         if mode=="manifest":
             if resume or screen or offset or baseline or object_id or min_gap is not None or language!="all" or issues_only or changes_only:
                 raise ValueError("manifest 为完整工程清单，不可限定画面、偏移或混用其他模式参数")
@@ -739,6 +844,13 @@ def register(app, profile):
         started=time.perf_counter()
         if export_to and cancel:
             raise ValueError("导出与取消不能同时使用")
+        if task_id.startswith("B"):
+            from gt_build_jobs import status
+            if export_to:raise ValueError("构建证据在指定输出目录，禁止重复导出")
+            result=status(task_id,cancel)
+            if not result.get("ok",True) and not result.get("replayed"):
+                result["cache_source"]="task_lookup"
+            return result
         task=store.task(task_id,cancel)
         if export_to:
             from gt_bundle import export_task
